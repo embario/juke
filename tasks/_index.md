@@ -68,6 +68,7 @@ Use this file as the first stop for work selection.
 | juke-vibe-apple-clients | Build Juke Vibe for macOS and iOS | done | p1 | codex | CLIENTS | clients | 5 | `tasks/juke-vibe-apple-clients.md` | 2026-09-01 |
 | juke-app-implementation | Build the Juke App (formerly Juke Vibe) with Radio, Library, Memories and Chat | in_progress | p1 | claude | CLIENTS/BACKEND | clients | 5 | `tasks/juke-app-implementation.md` | 2026-10-01 |
 | juke-app-radio-redesign | Redesign Juke Vibe as the Juke App with Radio, Memories and Browse | done | p1 | claude | CLIENTS | clients | 5 | `tasks/juke-app-radio-redesign.md` | 2026-10-01 |
+| juke-app-live-radio-stations | Live internet radio stations (WERS, KEXP, your own) on the Juke iPhone dial | in_progress | p2 | claude | CLIENTS | clients | 3 | `tasks/juke-app-live-radio-stations.md` | 2026-11-30 |
 | juke-vibe-music-memories | Build authenticated multimedia music memories in Juke Vibe | in_progress | p1 | codex | CLIENTS/BACKEND | clients | 5 | `tasks/juke-vibe-music-memories.md` | 2026-09-17 |
 | juke-vibe-macos-reliability-and-e2e | Harden Juke Vibe macOS interactions and add UI tests | review | p1 | codex | CLIENTS | clients | 3 | `tasks/juke-vibe-macos-reliability-and-e2e.md` | 2026-09-27 |
 | web-playback-next-track | Fix playback to play the next track in the album | review | p1 | unassigned | WEB | web | 2 | `tasks/web-playback-next-track.md` | 2026-02-11 |

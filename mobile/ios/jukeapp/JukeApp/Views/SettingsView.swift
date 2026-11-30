@@ -25,6 +25,30 @@ struct SettingsView: View {
             } header: { Text("Juke server") } footer: {
                 Text("HTTPS is required (plain HTTP only for localhost). Changing the server signs you out, because a sign-in belongs to the server that issued it.")
             }
+            Section {
+                ForEach(model.liveStations.stations) { station in
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(station.name)
+                            Text(station.streamURL.host() ?? station.streamURL.absoluteString).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                        Spacer()
+                        Text("FM \(station.frequencyLabel)").font(.caption.monospaced()).foregroundStyle(.secondary)
+                    }
+                    .deleteDisabled(station.isBuiltIn)
+                }
+                .onDelete { offsets in
+                    let stations = model.liveStations.stations
+                    for index in offsets where !stations[index].isBuiltIn {
+                        if model.live.station?.id == stations[index].id { model.live.leave() }
+                        model.liveStations.remove(stations[index].id)
+                    }
+                }
+                Button("Add a live station", systemImage: "plus") { model.addingLiveStation = true }
+                    .accessibilityIdentifier("settings.addLiveStation")
+            } header: { Text("Live radio") } footer: {
+                Text("Live stations sit on the Radio dial and play the station’s own stream. Swipe to remove one you added; WERS and KEXP are built in.")
+            }
             Section("Appearance") {
                 Picker("Appearance", selection: $appearanceRaw) {
                     ForEach(AppearanceChoice.allCases) { Label($0.label, systemImage: $0.symbol).tag($0.rawValue) }
@@ -71,6 +95,7 @@ struct SettingsView: View {
             }
         }
         .scrollContentBackground(.hidden).background(VibeBackground(atmosphere: model.atmosphere)).navigationTitle("Settings")
+        .sheet(isPresented: Binding(get: { model.addingLiveStation && model.tab == .settings }, set: { model.addingLiveStation = $0 })) { AddLiveStationSheet() }
         .onAppear {
             guard !loaded else { return }
             loaded = true

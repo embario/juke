@@ -24,6 +24,12 @@ final class VibeAppModel {
     let api: JukeAPI
     /// Radio stations, the tuned station and the continuous-play loop.
     let radio: RadioController
+    /// Real radio stations (WERS, KEXP, the listener's own) on the dial's LIVE lane.
+    let liveStations: LiveStationStore
+    /// Plays a live station's stream; takes over from Juke radio while a live station is tuned.
+    let live: LiveRadioPlayer
+    /// The "Add a live station" form is up (Radio's menus and Settings open it).
+    var addingLiveStation = false
     let memories: MemoryStore
     /// Recently searched, opened or played resources, shown first in the Library.
     let recents: RecentResources
@@ -113,12 +119,32 @@ final class VibeAppModel {
                 saveMemory: saveMemory
             )
         }
+        let api = api
+        if fixtures {
+            #if DEBUG
+            liveStations = LiveStationStore(defaults: UserDefaults(suiteName: "juke.live.uitests.\(UUID().uuidString)") ?? .standard)
+            live = LiveRadioPlayer(engine: FixtureLiveStreamEngine(), search: LiveRadioFixtures.search, sendReactions: LiveRadioFixtures.sendReactions)
+            #else
+            liveStations = LiveStationStore()
+            live = LiveRadioPlayer(engine: AVLiveStreamEngine(), search: { _ in [] }, sendReactions: { _, reactions in reactions })
+            #endif
+        } else {
+            liveStations = LiveStationStore()
+            live = LiveRadioPlayer(
+                engine: AVLiveStreamEngine(),
+                controls: SystemLiveControls(),
+                search: { query in try await api.crate(kind: .track, query: query) },
+                sendReactions: { id, reactions in try await api.setReactions(spotifyTrackID: id, stationID: nil, reactions: reactions).reactions }
+            )
+        }
         memoryPlayer = MemoryPlayer(token: { accessToken.get() })
         let nowPlaying = nowPlaying
         let memoryStore = memories
         let stepper = MemoryStepper(player: memoryPlayer, memories: { memoryStore.memories }, track: { nowPlaying.track })
-        transport = PlayerTransport(radio: radio, memory: stepper, token: { accessToken.get() }, externalIsPlaying: { nowPlaying.isPlaying },
+        transport = PlayerTransport(radio: radio, live: live, memory: stepper, token: { accessToken.get() }, externalIsPlaying: { nowPlaying.isPlaying },
                                     externalSource: { TransportSource(trackSource: nowPlaying.track?.source) })
+        live.onMatchChange = { [weak self] station, track in self?.liveSongChanged(station: station, track: track) }
+        watchRadioWhileLive()
         memoryPlayer.marked = { [weak self] in self?.memoryPlayback = $0 }
         radio.onTrackChange = { [weak self] track in
             self?.radioTrackChanged(track)
@@ -146,6 +172,11 @@ final class VibeAppModel {
                 var draft = JukeCoordinator.NewStationDraft()
                 draft.start = value == "feelings" ? .feelings : .records
                 coordinator.openNewStation(draft)
+            }
+            // `--uitesting-live=KEXP` tunes that live station (fixture stream) once radio has started.
+            if let name = ProcessInfo.processInfo.arguments.first(where: { $0.hasPrefix("--uitesting-live=") })?.dropFirst(17),
+               let station = liveStations.stations.first(where: { $0.name == String(name) }) {
+                Task { try? await Task.sleep(for: .seconds(2)); await tuneLive(station) }
             }
             if ProcessInfo.processInfo.arguments.contains("--uitesting-radio-putaway") {
                 Task { try? await Task.sleep(for: .seconds(2)); await radio.putAway() }
@@ -203,13 +234,95 @@ final class VibeAppModel {
         atmosphere.update(for: NowPlayingTrack(id: track.spotifyId, title: track.title, artist: track.artist, album: track.album, artworkURL: track.artworkURL, localArtwork: nil, source: "Juke Radio"))
     }
 
+    // MARK: Live radio
+
+    /// Tunes a live station: Juke radio pauses (its song stays ready) and the stream starts straight away.
+    func tuneLive(_ station: LiveStation) async {
+        if radio.isOnAir, radio.isPlaying { await radio.pause() }
+        live.play(station)
+    }
+
+    /// Tunes a Juke station from the dial. With a live station on, the stream ends and the Juke station plays now
+    /// (nothing else is playing to wait for); otherwise it takes over after the current song, as before.
+    func tuneJuke(_ id: Radio.ID) async {
+        if live.isActive {
+            live.leave()
+            await radio.startNow(id)
+        } else {
+            await radio.tune(to: id)
+        }
+    }
+
+    /// A Juke station starting by any route (Library, New Station, the mini player) ends the live stream.
+    private func watchRadioWhileLive() {
+        withObservationTracking {
+            _ = radio.isPlaying
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if self.radio.isPlaying, self.live.isActive { self.live.leave() }
+                self.watchRadioWhileLive()
+            }
+        }
+    }
+
+    private func liveSongChanged(station: LiveStation?, track: Radio.Track?) {
+        guard let station else {
+            if artworkOverride == nil { artwork.update(artworkURL: radio.track?.artworkURL, enabled: atmosphere.enabled) }
+            return
+        }
+        if artworkOverride == nil { artwork.update(artworkURL: track?.artworkURL, enabled: atmosphere.enabled) }
+        guard let track else { return }
+        recents.record(track: track)
+        atmosphere.update(for: NowPlayingTrack(id: track.spotifyId, title: track.title, artist: track.artist, album: track.album,
+                                               artworkURL: track.artworkURL, localArtwork: nil, source: "\(station.name) \(station.frequencyLabel)"))
+    }
+
+    /// Saves the live song (matched on Spotify) to Memories with its reactions.
+    func saveLiveMoment() async {
+        guard let station = live.station else { return }
+        guard let track = live.match else {
+            live.notice = "Juke couldn’t find this song on Spotify, so it can’t be saved yet."
+            return
+        }
+        var draft = MemoryDraft()
+        draft.songs = [RadioController.memorySong(track)]
+        draft.place = "\(station.name) \(station.frequencyLabel)"
+        draft.tags = MemoryDraft.normalizedTags(live.currentReactions)
+        do {
+            _ = try await memories.save(draft)
+            live.notice = "Saved \(track.title) to Memories."
+        } catch {
+            live.notice = (error as? LocalizedError)?.errorDescription ?? "Juke couldn’t save that moment."
+        }
+    }
+
+    /// Makes a Juke station from the live song and switches to it.
+    func startRadioFromLiveSong() async {
+        guard let track = live.match else {
+            live.notice = "Juke couldn’t find this song on Spotify, so it can’t start a station from it."
+            return
+        }
+        let seed = Radio.Seed(kind: .track, spotifyId: track.spotifyId, title: track.title, subtitle: track.artist, artworkUrl: track.artworkUrl)
+        do {
+            let created = try await api.createStation(name: nil, seeds: [seed], feelings: [])
+            live.leave()
+            coordinator.requestStation(created.id, timing: .now)
+        } catch {
+            live.notice = "Juke couldn’t start that station. Try again in a moment."
+        }
+    }
+
     /// The server changed in Settings: a token belongs to the server that issued it.
     func backendChanged() {
         logout()
         banner = "The Juke server changed. Sign in again to continue."
     }
 
-    var trackLabel: String? { radio.isOnAir ? radio.track.map { "\($0.title) — \($0.artist)" } : nowPlaying.track?.label }
+    var trackLabel: String? {
+        if live.isActive, let song = live.song { return song.artist.isEmpty ? song.title : "\(song.title) — \(song.artist)" }
+        return radio.isOnAir ? radio.track.map { "\($0.title) — \($0.artist)" } : nowPlaying.track?.label
+    }
 
     func signIn(create: Bool = false) async {
         let generation = sessionGeneration
@@ -220,7 +333,7 @@ final class VibeAppModel {
         } catch { errorMessage = error.localizedDescription }
     }
 
-    func logout() { sessionGeneration = UUID(); vibe.invalidate(); vibe = VibeAPI(); isSending = false; memoryPlayer.reset(); nowPlaying.stopPolling(); recognition.reset(); radio.stop(); memories.reset(); coordinator.reset(); auth.logout(); session = nil; recents.use(accountID: nil); messages = [] }
+    func logout() { sessionGeneration = UUID(); vibe.invalidate(); vibe = VibeAPI(); isSending = false; memoryPlayer.reset(); nowPlaying.stopPolling(); recognition.reset(); live.leave(); radio.stop(); memories.reset(); coordinator.reset(); auth.logout(); session = nil; recents.use(accountID: nil); messages = [] }
 
     func send() async {
         guard let session, let token = session.accessToken else { return }
@@ -241,8 +354,11 @@ final class VibeAppModel {
     }
 
     func trackChanged() {
-        atmosphere.update(for: nowPlaying.track)
-        if !radio.isOnAir, artworkOverride == nil { artwork.update(artworkURL: nowPlaying.track?.artworkURL, enabled: atmosphere.enabled) }
+        // A live station sets the colours from its own song.
+        if !live.isActive {
+            atmosphere.update(for: nowPlaying.track)
+            if !radio.isOnAir, artworkOverride == nil { artwork.update(artworkURL: nowPlaying.track?.artworkURL, enabled: atmosphere.enabled) }
+        }
         Task { await refreshQuestion() }
     }
 

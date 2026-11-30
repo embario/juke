@@ -53,3 +53,16 @@ party apps. Juke therefore uses Apple Music's local player metadata,
 permission-based Spotify state through Juke, and a user-initiated microphone
 recognition mode for other sources. Its artwork-derived colors and intensity
 change the app's atmosphere without moving controls or disrupting readability.
+
+## Live radio
+
+Real radio stations play their own internet streams inside Juke (`Services/LiveRadioPlayer.swift`, AVPlayer with a
+`.playback` audio session and the `audio` background mode). WERS 88.9 and KEXP 90.3 are built in
+(`Services/LiveStation.swift`); listeners can add their own stream links in Settings → Live radio, stored in
+`UserDefaults` on the phone. They ride a LIVE lane on the FM dial (`LiveDial` in `Views/Radio/FMDialView.swift`):
+tuning one pauses Juke radio, and tuning a Juke station ends the stream.
+
+The song on air is read from the stream's ICY `StreamTitle` (or ID3 title/artist on HLS) and looked up on Spotify
+through `GET /api/v1/radio/crate/?kind=tracks&q=`. A match enables reactions (`PUT radio/reactions/` with no station),
+saving to Memories and starting a Juke station from the song. Songs a DJ plays are not posted as listening events.
+`NSAllowsArbitraryLoadsForMedia` lets added stations use plain-HTTP stream links.

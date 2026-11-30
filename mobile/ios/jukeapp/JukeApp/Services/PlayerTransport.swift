@@ -14,6 +14,16 @@ protocol TransportRadio: AnyObject {
 
 extension RadioController: TransportRadio {}
 
+/// What the persistent player needs from a live station's stream.
+@MainActor
+protocol TransportLive: AnyObject {
+    var isActive: Bool { get }
+    var isPlaying: Bool { get }
+    func togglePlayPause()
+}
+
+extension LiveRadioPlayer: TransportLive {}
+
 /// What the persistent player needs from Spotify when radio is not in charge.
 protocol TransportSpotify: Sendable {
     func previous(token: String, deviceID: String?) async throws -> JukePlaybackState?
@@ -83,20 +93,28 @@ final class PlayerTransport {
     @ObservationIgnored private let externalSource: @MainActor () -> TransportSource
     @ObservationIgnored private let now: @MainActor () -> Date
     @ObservationIgnored private let memory: (any TransportMemory)?
+    @ObservationIgnored private let live: (any TransportLive)?
 
-    init(radio: any TransportRadio, memory: (any TransportMemory)? = nil, spotify: any TransportSpotify = PlaybackClient(), apple: any TransportApple = SystemAppleTransport(),
+    init(radio: any TransportRadio, live: (any TransportLive)? = nil, memory: (any TransportMemory)? = nil, spotify: any TransportSpotify = PlaybackClient(), apple: any TransportApple = SystemAppleTransport(),
          token: @escaping @MainActor () -> String?, externalIsPlaying: @escaping @MainActor () -> Bool,
          externalSource: @escaping @MainActor () -> TransportSource = { .spotify }, now: @escaping @MainActor () -> Date = { .now }) {
-        self.radio = radio; self.memory = memory; self.spotify = spotify; self.apple = apple; self.token = token
+        self.radio = radio; self.live = live; self.memory = memory; self.spotify = spotify; self.apple = apple; self.token = token
         self.externalIsPlaying = externalIsPlaying; self.externalSource = externalSource; self.now = now
     }
 
     var drivesRadio: Bool { radio.isOnAir }
 
+    /// A live station is tuned: play/stop only (a live stream has no previous or next song).
+    var drivesLive: Bool { live?.isActive ?? false }
+
     /// The buttons stay visible but are disabled for a source Juke cannot control.
-    var isControllable: Bool { radio.isOnAir || externalSource() != .uncontrollable }
+    var isControllable: Bool { drivesLive || radio.isOnAir || externalSource() != .uncontrollable }
+
+    /// Previous and Next do nothing on a live stream.
+    var canStep: Bool { !drivesLive }
 
     var isPlaying: Bool {
+        if let live, live.isActive { return live.isPlaying }
         if radio.isOnAir { return radio.isPlaying }
         if let pressedPlaying, now().timeIntervalSince(pressedAt) < Self.pressLifetime { return pressedPlaying }
         return externalIsPlaying()
@@ -109,6 +127,10 @@ final class PlayerTransport {
 
     func press(_ action: Action) async {
         message = nil
+        if let live, live.isActive {
+            if action == .playPause { live.togglePlayPause() }
+            return
+        }
         // A memory's song steps through memories in time, not through Spotify's queue or the station
         // (starting a memory replaces whatever the station was playing).
         if let memory, memory.isActive, action != .playPause {
