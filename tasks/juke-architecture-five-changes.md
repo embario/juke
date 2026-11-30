@@ -7,7 +7,7 @@ owner: claude
 area: platform
 label: ALL/GENERAL
 complexity: 5
-updated_at: 2026-11-29
+updated_at: 2026-11-30
 ---
 
 ## Goal
@@ -46,8 +46,8 @@ TuneTrivia, PowerHour) build on. The full write-up, with diagrams, is the doc
 
 | Slice | Change | Task file | Status |
 | --- | --- | --- | --- |
-| Measure play-weighted coverage (`export_identity_coverage_metrics` on Neptune; never run yet) | 5 | this file, Handoff | blocked (owner go-ahead) |
-| Serve-time Spotify ID lookup and passive ID collection in radio | 2 | `tasks/radio-serve-time-provider-resolution.md` | review |
+| Measure play-weighted coverage (`export_identity_coverage_metrics` on Neptune, 1% sample) | 5 | this file, Handoff | done (2026-11-30 baseline) |
+| Serve-time Spotify ID lookup and passive ID collection in radio | 2 | `tasks/radio-serve-time-provider-resolution.md` | done (PR #265) |
 | Freeze Android/CLI feature work in `tasks/_index.md` | 1 | this file | ready |
 | Juke-owned accounts with Spotify as a linked connection | 2 | to write | ready |
 | Apple Music catalog adapter (ISRC lookups, discovery) | 2 | to write | ready |
@@ -71,7 +71,7 @@ TuneTrivia, PowerHour) build on. The full write-up, with diagrams, is the doc
 ## Execution Notes
 
 - Mode: `ITERATIVE`. The owner refines scope as slices land.
-- Code slices branch from `integration/juke-app` (`juke-app/<slice>`) and PR into it.
+- Code slices branch from `master` (`juke-app/<slice>`) and PR into it (`integration/juke-app` was merged and deleted in #177).
 - Do not do new work in the fleet's shared `implementor` worktree; use a separate worktree.
 - Risks: every serve-time lookup spends the same Spotify developer quota as sign-in, so lookups are
   capped per request, negative results are cached, and the circuit breaker applies.
@@ -80,15 +80,29 @@ TuneTrivia, PowerHour) build on. The full write-up, with diagrams, is the doc
 
 - Completed: architecture doc written and updated with the owner's decisions; this roadmap; the
   serve-time lookup slice implemented and tested locally (see its task file).
-- Neptune metrics read on 2026-11-29 (read-only file reads, no queries):
-  - `mlcore_identity_coverage.prom` does not exist: `export_identity_coverage_metrics` has never run, so
-    play-weighted coverage is still unknown. Running it scans a `TABLESAMPLE` of the session table and
-    creates staging tables on the shared database; it needs the owner's go-ahead.
+- Play-weighted coverage baseline (Neptune, 2026-11-30, before the serve-time slice was deployed):
+  `export_identity_coverage_metrics --sample-percent 1 --staging-tablespace juke_mlcore_hot`, run in
+  `juke-dev-backend-1` with `PGOPTIONS='-c temp_file_limit=60GB -c temp_tablespaces=juke_mlcore_hot'` so temp
+  data stayed off the 70 GB root disk (Postgres's default temp location). 73 minutes; disk unchanged on `/` and ZFS.
+  Sample: 16,615,603 plays over 6,930,166 final-target items; no unresolved redirect chains.
+
+  | Identifier | Plays covered | Items covered |
+  | --- | --- | --- |
+  | MBID | 43.4% | 27.1% |
+  | ISRC alias | 30.2% | 13.9% |
+  | Spotify alias | 3.2% | 1.2% |
+
+  Reading: only 3.2% of plays land on an item radio can play without a lookup. 30.2% have an ISRC, so
+  serve-time lookup can reach up to ~10x more of what people play. The ~70% of plays with no ISRC need the
+  artist/title/duration fallback, and the 56.6% with no MBID need it most. Metrics are in
+  `/srv/monitoring/node-exporter/textfile/mlcore_identity_coverage.prom`.
+- Neptune metrics read on 2026-11-29 (file reads):
   - Identity (June export): 10.9M MBID recordings, 120.1M MSID items, 5.88M unique MusicBrainz ISRCs,
     15.5M active MSID→MBID redirects.
   - Spotify hydration: 316,329 matched, 142,759 ambiguous, 109,190 no_match, 5,211 dead,
     6,413,153 pending ISRCs. At the hydrator's pace the backlog would take years; serve-time lookup
     only spends quota on what radio actually plays.
-- Next: owner go-ahead to run the coverage export (suggest `--sample-percent 1`); open the PR for the
-  serve-time slice; freeze Android/CLI feature rows in the index.
-- Blockers: coverage export waits on the owner.
+- Next: deploy the serve-time slice to the dev stack on Neptune and re-run the 1% export after a few weeks of
+  listening to measure the Spotify share; freeze Android/CLI feature rows in the index; write the artist/title
+  fallback task (biggest remaining gap).
+- Blockers: none.

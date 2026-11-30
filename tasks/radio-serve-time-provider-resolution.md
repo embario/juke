@@ -1,13 +1,13 @@
 ---
 id: radio-serve-time-provider-resolution
 title: Radio looks up Spotify IDs for MLCore picks when it serves them, and collects ID/ISRC pairs it already receives
-status: review
+status: done
 priority: p1
 owner: claude
 area: backend
 label: BACKEND/ML
 complexity: 3
-updated_at: 2026-11-29
+updated_at: 2026-11-30
 ---
 
 ## Goal
@@ -68,6 +68,15 @@ Part of change 2 in `tasks/juke-architecture-five-changes.md`.
   `ambiguous` and writes nothing. Serve-time lookup plays the most popular exact-ISRC match and stores it
   with confidence 0.9. Neptune's hydration export (2026-11-29) shows 142,759 `ambiguous` ISRCs next to
   316,329 `matched` and 109,190 `no_match`, so this recovers roughly a quarter of attempted ISRCs.
-- Next: deploy to the extra stack and watch the `Radio lookup:` log line for lookups per batch and hit rate;
-  then the Apple catalog adapter.
+- Review (PR #265, 2026-11-30), fixed in d6e5401:
+  - Searches start only if one can finish (`REQUEST_TIMEOUT_SECONDS`) before the request budget minus the
+    caller's `reserve` (crate keeps `reserve=0`).
+  - Lookup answers live in a new `shared` cache: Redis db 1 of the Celery broker by default (`SHARED_CACHE_URL`
+    overrides), per process under `manage.py test` or without Redis; an unreachable cache is treated as empty.
+  - Matches whose Spotify ID belongs to another item are cached as hits (`RADIO_SERVE_HIT_TTL_SECONDS`, 30 days).
+  - `need` counts distinct Spotify IDs; results hold one pick per track at its best rank.
+  - 18 tests in `test_radio_resolution.py`; 156 radio tests pass.
+- Baseline before deploy (Neptune, 1% sample): Spotify alias covers 3.2% of plays, ISRC alias 30.2%, MBID 43.4%.
+- Next: deploy to the Neptune dev stack and watch the `Radio lookup:` log line for lookups per batch and hit
+  rate; re-run the coverage export after a few weeks to see the Spotify share move.
 - Blockers: none.
