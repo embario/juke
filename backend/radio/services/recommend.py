@@ -2,7 +2,8 @@
 
 Stations with seeds stay close to them. Shortfalls are filled in this order:
 
-1. MLCore co-occurrence on the seeds (→ Spotify aliases);
+1. MLCore co-occurrence on the seeds (→ Spotify aliases; picks without one are looked up by ISRC
+   when served, see ``resolution``);
 2. a second co-occurrence hop seeded with the first good picks;
 3. the MLCore metadata ranker;
 4. top tracks of the seed artists (every credited artist);
@@ -26,10 +27,10 @@ from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from django.conf import settings
 
-from mlcore.models import CanonicalItemAlias
 from radio.models import Station
 from radio.services import feelings as feeling_rules
-from radio.services import signals, spotify
+from radio.services import resolution, signals, spotify
+from radio.services.resolution import spotify_ids_for_canonical  # noqa: F401 - re-exported
 from radio.services.feelings import FEELING_KEYWORDS, feeling_keyword  # noqa: F401 - re-exported
 
 logger = logging.getLogger(__name__)
@@ -131,28 +132,6 @@ def _identity(track_id: str) -> Dict[str, str]:
     return {'source': 'spotify', 'resource_type': 'track', 'source_id': track_id}
 
 
-def spotify_ids_for_canonical(canonical_ids: Sequence[str]) -> Dict[str, Dict]:
-    """canonical_item_id → {spotifyId, evidence}. Uses the canonical_item index only.
-
-    Filtering source/resource_type/status in SQL makes Postgres pick the (source,
-    resource_type, source_id) index and scan every Spotify track alias (measured ~280k
-    rows on neptune); looking up by canonical_item_id touches a handful of rows, so the
-    remaining predicates are applied in Python.
-    """
-    if not canonical_ids:
-        return {}
-    rows = CanonicalItemAlias.objects.filter(canonical_item_id__in=list(canonical_ids)).values_list(
-        'canonical_item_id', 'source', 'resource_type', 'status', 'source_id', 'confidence', 'metadata')
-    best: Dict[str, tuple] = {}
-    for canonical_id, source, resource_type, status, source_id, confidence, metadata in rows:
-        if source != 'spotify' or resource_type != 'track' or status != 'active':
-            continue
-        key = str(canonical_id)
-        if key not in best or confidence > best[key][0]:
-            best[key] = (confidence, source_id, metadata or {})
-    return {key: {'spotifyId': value[1], 'evidence': (value[2].get('evidence') or {})} for key, value in best.items()}
-
-
 def _evidence_track(spotify_id: str, evidence: Dict) -> Dict:
     artists = [artist for artist in evidence.get('artists') or [] if isinstance(artist, str) and artist]
     return {
@@ -179,10 +158,12 @@ def mlcore_seed_sample(seed_ids: Sequence[str]) -> List[str]:
 
 
 def mlcore_track_ids(ranker: str, seed_ids: Sequence[str], exclude_ids: Sequence[str], limit: int, *,
-                     reserve: float = MLCORE_RESERVE_SECONDS) -> List[tuple[str, Dict]]:
+                     reserve: float = MLCORE_RESERVE_SECONDS, need: Optional[int] = None) -> List[tuple[str, Dict]]:
     """Ranked (spotifyId, evidence) pairs from an MLCore identity ranker; [] on any failure.
 
     ``reserve`` seconds of the current budget are left for the callers' Spotify fallbacks.
+    Picks without a stored Spotify alias are looked up by ISRC when served (``resolution``),
+    best-ranked first, until ``need`` picks are playable.
     """
     from recommender.services import client
 
@@ -209,7 +190,7 @@ def mlcore_track_ids(ranker: str, seed_ids: Sequence[str], exclude_ids: Sequence
         return []
     canonical_ids = [str(item.get('canonical_item_id')) for item in (response or {}).get('items') or []
                      if item.get('canonical_item_id')]
-    aliases = spotify_ids_for_canonical(canonical_ids)
+    aliases = resolution.resolve_spotify(canonical_ids, need=need)
     return [(aliases[cid]['spotifyId'], aliases[cid]['evidence']) for cid in canonical_ids if cid in aliases]
 
 
@@ -429,13 +410,16 @@ def _next_tracks(user, station: Station, count: int, recent_ids: Iterable[str]) 
     rank = _feeling_ranker(ctx.feelings, picker.sources) if rerank else None
     exclude = ctx.flt.engine_exclusions(MAX_IDENTITY_ITEMS)
     want = min(MAX_IDENTITY_ITEMS, picker.target * 5 + 10)
+    # Serve-time Spotify lookups stop once this many picks are playable (twice the target leaves
+    # room for exclusions, recent plays and artist diversity).
+    need = picker.target * 2
 
     def engine_time() -> bool:
         return not picker.done and not spotify.out_of_time(MIN_ENGINE_SECONDS + MLCORE_RESERVE_SECONDS)
 
     cooccurrence: List[tuple[str, Dict]] = []
     if engine_time():
-        cooccurrence = mlcore_track_ids('cooccurrence', ctx.seed_track_ids, exclude, want)
+        cooccurrence = mlcore_track_ids('cooccurrence', ctx.seed_track_ids, exclude, want, need=need)
         picker.offer_ids('mlcore', cooccurrence)
 
     if engine_time() and cooccurrence:
@@ -446,10 +430,10 @@ def _next_tracks(user, station: Station, count: int, recent_ids: Iterable[str]) 
             # User exclusions first so truncation only ever drops the least important ids.
             hop_exclude = list(dict.fromkeys(ctx.flt.excluded_track_ids + ctx.seed_track_ids + exclude
                                              + list(picker.seen)))[:MAX_IDENTITY_ITEMS]
-            picker.offer_ids('mlcore:hop2', mlcore_track_ids('cooccurrence', hop_seeds, hop_exclude, want))
+            picker.offer_ids('mlcore:hop2', mlcore_track_ids('cooccurrence', hop_seeds, hop_exclude, want, need=need))
 
     if engine_time():
-        picker.offer_ids('metadata', mlcore_track_ids('metadata', ctx.seed_track_ids, exclude, want))
+        picker.offer_ids('metadata', mlcore_track_ids('metadata', ctx.seed_track_ids, exclude, want, need=need))
 
     seed_artists = list(ctx.seed_artist_ids)
     if not picker.done and not spotify.out_of_time():
@@ -495,6 +479,6 @@ def crate_track_picks(user, seed_ids: Sequence[str], limit: int) -> List[Dict]:
     """MLCore co-occurrence picks for the crate, hydrated, without exclusions/recency rules."""
     with spotify.budget(NEXT_BUDGET_SECONDS):
         # The crate has no Spotify fallbacks after MLCore, so it keeps the whole budget.
-        pairs = mlcore_track_ids('cooccurrence', list(seed_ids)[:MAX_SEEDS], [], limit, reserve=0)
+        pairs = mlcore_track_ids('cooccurrence', list(seed_ids)[:MAX_SEEDS], [], limit, reserve=0, need=limit)
         hydrated = spotify.get_tracks([track_id for track_id, _ in pairs])
     return [hydrated.get(track_id) or _evidence_track(track_id, evidence) for track_id, evidence in pairs]

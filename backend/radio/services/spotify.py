@@ -263,6 +263,7 @@ def get_tracks(track_ids: Iterable[str]) -> Dict[str, Dict[str, Any]]:
             items = [_call('track', lambda client, track_id=track_id: client.track(track_id, market=MARKET)) for track_id in singles]
         else:
             items = (payload or {}).get('tracks') or []
+        _collect_ids(items)
         for item in items:
             track = track_payload(item) if item else None
             if track:
@@ -385,7 +386,35 @@ def search(query: str, kind: str = 'tracks', limit: int = SEARCH_LIMIT, offset: 
     items = [item for item in ((payload or {}).get(f'{spotify_type}s') or {}).get('items') or [] if isinstance(item, dict)]
     if payload is not None:
         cache.set(key, items, 3600)
+        if spotify_type == 'track':
+            _collect_ids(items)
     return items
+
+
+def search_isrc(isrc: str) -> Optional[List[Dict[str, Any]]]:
+    """Raw Spotify tracks whose ISRC is exactly ``isrc``; ``None`` when Spotify could not answer.
+
+    Unlike :func:`search`, an empty list means "no such track" and is safe to remember.
+    """
+    from mlcore.services.provider_hydration import normalize_isrc
+
+    isrc = normalize_isrc(isrc)
+    if not isrc:
+        return []
+    payload = _call('isrc search', lambda client: client.search(q=f'isrc:{isrc}', limit=SEARCH_LIMIT, type='track', market=MARKET))
+    if payload is None:
+        return None
+    items = [item for item in ((payload.get('tracks') or {}).get('items') or [])
+             if isinstance(item, dict) and item.get('id')
+             and normalize_isrc((item.get('external_ids') or {}).get('isrc')) == isrc]
+    return items  # the caller stores the one match it picks; no passive linking of the rest
+
+
+def _collect_ids(items) -> None:
+    """Passively link Spotify IDs in responses we already have to canonical items (see ``resolution``)."""
+    from radio.services import resolution
+
+    resolution.link_spotify_items(items)
 
 
 def search_tracks(query: str, limit: int = SEARCH_LIMIT, offset: int = 0) -> List[Dict[str, Any]]:
