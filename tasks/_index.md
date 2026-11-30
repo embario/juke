@@ -4,6 +4,8 @@ Use this file as the first stop for work selection.
 
 | ID | Title | Status | Priority | Owner | Label | Area | Complexity | File | Updated |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| juke-architecture-five-changes | Juke architecture roadmap - platform first, providers at the edges, data plane, event stream, outcome metrics | in_progress | p1 | claude | ALL/GENERAL | platform | 5 | `tasks/juke-architecture-five-changes.md` | 2026-11-30 |
+| radio-serve-time-provider-resolution | Radio looks up Spotify IDs for MLCore picks when served, and collects ID/ISRC pairs it already receives | done | p1 | claude | BACKEND/ML | backend | 3 | `tasks/radio-serve-time-provider-resolution.md` | 2026-11-30 |
 | juke-macos-auth-handoff | Restore Mac sign-in handoff against deployed Neptune | review | p1 | codex | CLIENTS | clients | 3 | `tasks/juke-macos-auth-handoff.md` | 2026-10-01 |
 | juke-macos-sidebar-navigation | Move Juke Mac section navigation into a sidebar | done | p1 | codex | CLIENTS | clients | 2 | `tasks/juke-macos-sidebar-navigation.md` | 2026-10-01 |
 | spotify-oauth-hydrator-quota-isolation | Protect Spotify account linking from bulk hydration quota exhaustion | done | p0 | codex | BACKEND | backend | 3 | `tasks/spotify-oauth-hydrator-quota-isolation.md` | 2026-09-04 |
