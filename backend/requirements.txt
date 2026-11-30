@@ -13,6 +13,8 @@ spotipy
 pillow
 django-cors-headers
 celery
+# kombu's Redis transport imports packaging without declaring it.
+packaging
 redis
 rich
 requests
