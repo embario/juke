@@ -10,3 +10,5 @@
 - No backend changes. Branch `juke-app/external-radio-stations`.
 - Archive: `~/Documents/juke-builds/JukeApp-0.2.0-202611300001.xcarchive` (ARCHIVE SUCCEEDED).
 - Checks: 227 unit tests pass; UI tests 53/54 (the failing `MemoryNextUITests` also fails on master).
+- Upload: not done yet. `xcodebuild -exportArchive` stopped with "Failed to Use Accounts" (Xcode's saved Apple Account sign-in has expired). Re-sign in under Xcode → Settings → Accounts and rerun the export.
+- PR: https://github.com/embario/juke/pull/267
