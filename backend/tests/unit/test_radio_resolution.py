@@ -2,7 +2,7 @@
 import uuid
 from unittest import mock
 
-from django.core.cache import cache
+from django.core.cache import cache, caches
 from django.test import TestCase
 
 from mlcore.models import CanonicalItem, CanonicalItemAlias
@@ -29,6 +29,7 @@ def spotify_alias(track_id):
 class ResolutionTestCase(TestCase):
     def setUp(self):
         cache.clear()
+        resolution._cache().clear()
         self.fake = FakeSpotify()
         patcher = mock.patch('radio.services.spotify.get_client', return_value=self.fake)
         patcher.start()
@@ -111,6 +112,56 @@ class ServeTimeLookupTests(ResolutionTestCase):
         found = resolution.resolve_spotify([str(item.id)])
         self.assertEqual(found[str(item.id)]['spotifyId'], 'sp-taken')
         self.assertEqual(spotify_alias('sp-taken').canonical_item_id, owner.id)
+
+    def test_conflicting_match_is_remembered_and_not_searched_again(self):
+        canonical_with_alias('sp-taken')
+        item = canonical_with_isrc('USRC10000610')
+        self.fake.search_results['isrc:USRC10000610'] = [isrc_track('sp-taken', 'USRC10000610')]
+        resolution.resolve_spotify([str(item.id)])
+        found = resolution.resolve_spotify([str(item.id)])
+        self.assertEqual(found[str(item.id)]['spotifyId'], 'sp-taken')
+        self.assertEqual(self.searches(), ['isrc:USRC10000610'])
+
+    def test_need_counts_distinct_spotify_tracks(self):
+        owner = canonical_with_alias('sp-shared')
+        duplicate = canonical_with_isrc('USRC10000620')
+        other = canonical_with_isrc('USRC10000621')
+        self.fake.search_results['isrc:USRC10000620'] = [isrc_track('sp-shared', 'USRC10000620')]
+        self.fake.search_results['isrc:USRC10000621'] = [isrc_track('sp-other', 'USRC10000621')]
+        found = resolution.resolve_spotify([str(owner.id), str(duplicate.id), str(other.id)], need=2)
+        self.assertEqual([pick['spotifyId'] for pick in found.values()], ['sp-shared', 'sp-other'])
+        self.assertEqual(list(found), [str(owner.id), str(other.id)])
+
+    def test_mlcore_track_ids_returns_each_track_once(self):
+        owner = canonical_with_alias('sp-shared')
+        duplicate = canonical_with_isrc('USRC10000630')
+        self.fake.search_results['isrc:USRC10000630'] = [isrc_track('sp-shared', 'USRC10000630')]
+        with mock.patch(ENGINE, return_value=engine_response(owner, duplicate)):
+            pairs = recommend.mlcore_track_ids('cooccurrence', ['seed'], [], 10, reserve=0)
+        self.assertEqual([track_id for track_id, _ in pairs], ['sp-shared'])
+
+    def test_lookups_leave_the_callers_reserve(self):
+        item = canonical_with_isrc('USRC10000640')
+        self.fake.search_results['isrc:USRC10000640'] = [isrc_track('sp-late', 'USRC10000640')]
+        with spotify.budget(spotify.REQUEST_TIMEOUT_SECONDS + 1):
+            self.assertEqual(resolution.resolve_spotify([str(item.id)], reserve=2), {})
+            self.assertIn('budget', spotify.troubles())
+        self.assertEqual(self.searches(), [])
+        with spotify.budget(spotify.REQUEST_TIMEOUT_SECONDS + 1):
+            found = resolution.resolve_spotify([str(item.id)], reserve=0)
+        self.assertEqual(found[str(item.id)]['spotifyId'], 'sp-late')
+
+    def test_unreachable_cache_does_not_stop_lookups(self):
+        item = canonical_with_isrc('USRC10000650')
+        self.fake.search_results['isrc:USRC10000650'] = [isrc_track('sp-ok', 'USRC10000650')]
+        broken = mock.Mock(get_many=mock.Mock(side_effect=ConnectionError('redis down')),
+                           set=mock.Mock(side_effect=ConnectionError('redis down')))
+        with mock.patch.object(resolution, '_cache', return_value=broken):
+            found = resolution.resolve_spotify([str(item.id)])
+        self.assertEqual(found[str(item.id)]['spotifyId'], 'sp-ok')
+
+    def test_lookup_answers_live_in_the_shared_cache(self):
+        self.assertIs(resolution._cache(), caches['shared'])
 
     def test_mlcore_picks_without_aliases_are_no_longer_dropped(self):
         ready = canonical_with_alias('sp-ready')

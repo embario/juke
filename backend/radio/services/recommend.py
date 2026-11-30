@@ -163,7 +163,8 @@ def mlcore_track_ids(ranker: str, seed_ids: Sequence[str], exclude_ids: Sequence
 
     ``reserve`` seconds of the current budget are left for the callers' Spotify fallbacks.
     Picks without a stored Spotify alias are looked up by ISRC when served (``resolution``),
-    best-ranked first, until ``need`` picks are playable.
+    best-ranked first, until ``need`` distinct tracks are playable; lookups also leave ``reserve``.
+    Each Spotify track appears once, at its best rank.
     """
     from recommender.services import client
 
@@ -190,7 +191,7 @@ def mlcore_track_ids(ranker: str, seed_ids: Sequence[str], exclude_ids: Sequence
         return []
     canonical_ids = [str(item.get('canonical_item_id')) for item in (response or {}).get('items') or []
                      if item.get('canonical_item_id')]
-    aliases = resolution.resolve_spotify(canonical_ids, need=need)
+    aliases = resolution.resolve_spotify(canonical_ids, need=need, reserve=reserve)
     return [(aliases[cid]['spotifyId'], aliases[cid]['evidence']) for cid in canonical_ids if cid in aliases]
 
 

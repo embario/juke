@@ -4,10 +4,14 @@ MLCore ranks canonical items (``juke_id``); radio plays Spotify tracks. Instead 
 catalogue ahead of time, radio resolves only the picks it is about to serve:
 
 1. an active ``spotify``/``track`` alias already on the item (no API call);
-2. otherwise the item's ISRC alias → a Spotify ``isrc:`` search, capped per call, with misses cached;
+2. otherwise the item's ISRC alias → a Spotify ``isrc:`` search, capped per call and kept inside the
+   request budget minus the caller's reserve;
 3. otherwise the pick is skipped and the next candidate is used.
 
-Every match is stored as a ``spotify``/``track`` alias, so each track is looked up once.
+Every match is stored as a ``spotify``/``track`` alias, so each track is looked up once. A match whose
+Spotify ID already belongs to another canonical item is not repointed; it is remembered in the shared
+cache instead, like misses, so it is not searched again. The shared cache is Redis when configured
+(``CACHES['shared']``), so every Gunicorn worker sees the same answers and they survive restarts.
 
 Passive collection: Spotify track objects that radio already fetches carry ``external_ids.isrc``.
 :func:`link_spotify_items` links those Spotify IDs to the canonical item that owns the ISRC, at no
@@ -19,7 +23,7 @@ import logging
 from typing import Dict, Iterable, List, Optional, Sequence
 
 from django.conf import settings
-from django.core.cache import cache
+from django.core.cache import caches
 from django.db import DatabaseError, IntegrityError, transaction
 
 from mlcore.models import CanonicalItemAlias
@@ -31,10 +35,13 @@ logger = logging.getLogger(__name__)
 
 SERVE_LOOKUPS = int(getattr(settings, 'RADIO_SERVE_LOOKUPS', 3))
 MISS_TTL_SECONDS = int(getattr(settings, 'RADIO_SERVE_MISS_TTL_SECONDS', 7 * 24 * 3600))
+HIT_TTL_SECONDS = int(getattr(settings, 'RADIO_SERVE_HIT_TTL_SECONDS', 30 * 24 * 3600))
 SERVE_SOURCE_VERSION = 'radio-serve-v1'
 PASSIVE_SOURCE_VERSION = 'radio-passive-v1'
 MAX_PASSIVE_ITEMS = 200
 _MISS_PREFIX = 'radio:resolve:v1:miss'
+_HIT_PREFIX = 'radio:resolve:v1:hit'
+SHARED_CACHE = 'shared'
 
 
 def spotify_ids_for_canonical(canonical_ids: Sequence[str]) -> Dict[str, Dict]:
@@ -80,6 +87,32 @@ def _miss_key(canonical_id: str) -> str:
     return f'{_MISS_PREFIX}:{canonical_id}'
 
 
+def _hit_key(canonical_id: str) -> str:
+    return f'{_HIT_PREFIX}:{canonical_id}'
+
+
+def _cache():
+    return caches[SHARED_CACHE] if SHARED_CACHE in settings.CACHES else caches['default']
+
+
+def _cache_get_many(keys: List[str]) -> Dict:
+    """Cached lookup answers; an unreachable cache just means nothing is cached."""
+    if not keys:
+        return {}
+    try:
+        return _cache().get_many(keys)
+    except Exception as exc:  # Redis down must not break playback
+        logger.warning('Radio lookup cache unavailable: %s', exc)
+        return {}
+
+
+def _cache_set(key: str, value, timeout: int) -> None:
+    try:
+        _cache().set(key, value, timeout)
+    except Exception as exc:
+        logger.warning('Radio lookup cache unavailable: %s', exc)
+
+
 def item_isrc(item: Dict) -> str:
     return normalize_isrc((item.get('external_ids') or {}).get('isrc')) if isinstance(item, dict) else ''
 
@@ -118,8 +151,11 @@ def _alias_row(canonical_id: str, item: Dict, isrc: str, *, source_version: str,
     )
 
 
-def _store_match(canonical_id: str, item: Dict, isrc: str, *, candidates: int) -> None:
-    """Write the Spotify alias unless that Spotify ID already belongs to another canonical item."""
+def _store_match(canonical_id: str, item: Dict, isrc: str, *, candidates: int) -> bool:
+    """Write the Spotify alias unless that Spotify ID already belongs to another canonical item.
+
+    Returns whether ``canonical_id`` now has the alias (False: owned elsewhere, or the write failed).
+    """
     try:
         with transaction.atomic():
             owner = CanonicalItemAlias.objects.filter(
@@ -127,11 +163,13 @@ def _store_match(canonical_id: str, item: Dict, isrc: str, *, candidates: int) -
             if owner is not None:
                 if str(owner) != canonical_id:
                     logger.info('Radio lookup: Spotify %s already aliased to %s, not %s', item['id'], owner, canonical_id)
-                return
+                return str(owner) == canonical_id
             _alias_row(canonical_id, item, isrc, source_version=SERVE_SOURCE_VERSION,
                        confidence=1.0 if candidates == 1 else 0.9, resolved_by='radio_serve').save(force_insert=True)
+            return True
     except (IntegrityError, DatabaseError) as exc:  # a concurrent writer won, or the DB hiccuped: still serve it
         logger.warning('Radio lookup could not store Spotify alias %s for %s: %s', item.get('id'), canonical_id, exc)
+        return False
 
 
 def _best(items: List[Dict]) -> Dict:
@@ -139,12 +177,32 @@ def _best(items: List[Dict]) -> Dict:
     return max(items, key=lambda item: item.get('popularity') or 0)
 
 
-def resolve_spotify(canonical_ids: Sequence[str], *, need: Optional[int] = None,
-                    max_lookups: Optional[int] = None) -> Dict[str, Dict]:
-    """canonical_item_id → {spotifyId, evidence}, in rank order, looking up what isn't cached yet.
+def _distinct(ids: List[str], found: Dict[str, Dict]) -> Dict[str, Dict]:
+    """Resolved picks in rank order, one per Spotify ID (the best-ranked occurrence wins)."""
+    result: Dict[str, Dict] = {}
+    served: set = set()
+    for canonical_id in ids:
+        pick = found.get(canonical_id)
+        if pick and pick['spotifyId'] not in served:
+            served.add(pick['spotifyId'])
+            result[canonical_id] = pick
+    return result
 
-    Lookups go to the best-ranked unresolved items first and stop once ``need`` items ranked at or
-    above them are resolved, after ``max_lookups`` searches, or when Spotify can't answer.
+
+def _lookup_fits(reserve: float) -> bool:
+    """Whether one more search can finish before the budget minus the caller's reserve runs out."""
+    left = spotify.remaining()
+    return left is None or left - reserve >= spotify.REQUEST_TIMEOUT_SECONDS
+
+
+def resolve_spotify(canonical_ids: Sequence[str], *, need: Optional[int] = None,
+                    max_lookups: Optional[int] = None, reserve: float = 0.0) -> Dict[str, Dict]:
+    """canonical_item_id → {spotifyId, evidence}, in rank order and distinct by Spotify ID.
+
+    Lookups go to the best-ranked unresolved items first and stop once ``need`` distinct Spotify
+    tracks ranked at or above them are resolved, after ``max_lookups`` searches, when Spotify can't
+    answer, or when a search could not finish (``REQUEST_TIMEOUT_SECONDS``) before the request
+    budget minus ``reserve`` seconds, which callers keep for their own fallbacks.
     """
     ids = [str(canonical_id) for canonical_id in dict.fromkeys(canonical_ids) if canonical_id]
     found = spotify_ids_for_canonical(ids)
@@ -152,37 +210,48 @@ def resolve_spotify(canonical_ids: Sequence[str], *, need: Optional[int] = None,
     max_lookups = SERVE_LOOKUPS if max_lookups is None else max_lookups
     misses = [canonical_id for canonical_id in ids if canonical_id not in found]
     if not misses or max_lookups <= 0:
-        return {canonical_id: found[canonical_id] for canonical_id in ids if canonical_id in found}
+        return _distinct(ids, found)
 
     isrcs = isrcs_for_canonical(misses)
-    cached_misses = cache.get_many([_miss_key(canonical_id) for canonical_id in misses if canonical_id in isrcs])
-    resolved = lookups = 0
+    cached = _cache_get_many([key for canonical_id in misses if canonical_id in isrcs
+                              for key in (_hit_key(canonical_id), _miss_key(canonical_id))])
+    for canonical_id in misses:
+        hit = cached.get(_hit_key(canonical_id))
+        if isinstance(hit, dict) and hit.get('spotifyId'):
+            found[canonical_id] = hit
+    served: set = set()
+    lookups = 0
     for canonical_id in ids:
         if canonical_id in found:
-            resolved += 1
+            served.add(found[canonical_id]['spotifyId'])
             continue
-        if resolved >= need or lookups >= max_lookups:
+        if len(served) >= need or lookups >= max_lookups:
             break
         isrc = isrcs.get(canonical_id)
-        if not isrc or _miss_key(canonical_id) in cached_misses:
+        if not isrc or _miss_key(canonical_id) in cached:
             continue
+        if not _lookup_fits(reserve):
+            spotify.note_trouble('budget')
+            break
         lookups += 1
         items = spotify.search_isrc(isrc)
         if items is None:  # Spotify unavailable or out of budget: stop asking
             break
         if not items:
-            cache.set(_miss_key(canonical_id), 1, MISS_TTL_SECONDS)
+            _cache_set(_miss_key(canonical_id), 1, MISS_TTL_SECONDS)
             continue
         best = _best(items)
-        _store_match(canonical_id, best, isrc, candidates=len(items))
+        pick = {'spotifyId': best['id'], 'evidence': evidence_for(best, isrc)}
+        if not _store_match(canonical_id, best, isrc, candidates=len(items)):
+            _cache_set(_hit_key(canonical_id), pick, HIT_TTL_SECONDS)
         track = spotify.track_payload(best)
         if track:
             spotify.remember_tracks([track])
-        found[canonical_id] = {'spotifyId': best['id'], 'evidence': evidence_for(best, isrc)}
-        resolved += 1
+        found[canonical_id] = pick
+        served.add(best['id'])
     if lookups:
         logger.info('Radio lookup: %d Spotify searches for %d unresolved picks', lookups, len(misses))
-    return {canonical_id: found[canonical_id] for canonical_id in ids if canonical_id in found}
+    return _distinct(ids, found)
 
 
 def link_spotify_items(items: Iterable[Optional[Dict]]) -> int:

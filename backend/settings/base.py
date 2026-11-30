@@ -12,7 +12,7 @@ https://docs.djangoproject.com/en/4.0/ref/settings/
 import os
 import sys
 from pathlib import Path
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 
 from juke_auth.frontend_origins import build_frontend_verification_url
 
@@ -364,6 +364,33 @@ else:
     CELERY_TASK_ALWAYS_EAGER = celery_always_eager.lower() in {'1', 'true', 'yes', 'on'}
 
 CELERY_BROKER_URL = _required_env("CELERY_BROKER_URL")
+
+
+def _shared_cache_url() -> str:
+    """Redis URL for the ``shared`` cache: SHARED_CACHE_URL, else the Celery broker's Redis on db 1."""
+    explicit = os.environ.get("SHARED_CACHE_URL")
+    if explicit is not None:
+        return explicit.strip()
+    if _cmd == 'test' or not CELERY_BROKER_URL.startswith(("redis://", "rediss://")):
+        return ''
+    return urlsplit(CELERY_BROKER_URL)._replace(path='/1').geturl()
+
+
+# "default" stays per process. "shared" holds answers every Gunicorn worker should see and that
+# should survive restarts (radio's serve-time Spotify lookups); it is per-process only without Redis.
+_SHARED_CACHE_URL = _shared_cache_url()
+CACHES = {
+    'default': {'BACKEND': 'django.core.cache.backends.locmem.LocMemCache'},
+    'shared': {
+        'BACKEND': 'django.core.cache.backends.redis.RedisCache',
+        'LOCATION': _SHARED_CACHE_URL,
+        'KEY_PREFIX': 'juke',
+        'OPTIONS': {'socket_connect_timeout': 0.25, 'socket_timeout': 0.25},
+    } if _SHARED_CACHE_URL else {
+        'BACKEND': 'django.core.cache.backends.locmem.LocMemCache',
+        'LOCATION': 'shared',
+    },
+}
 CELERY_RESULT_BACKEND = os.environ.get("CELERY_RESULT_BACKEND", CELERY_BROKER_URL)
 CELERY_TIMEZONE = TIME_ZONE
 CELERY_TASK_DEFAULT_QUEUE = 'default'
