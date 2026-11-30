@@ -15,5 +15,5 @@
       Decision: "song + match to Spotify".
       Assumption: songs a DJ plays are not logged as your listening (they don't feed your taste profile on their own);
       only your reactions and saves are sent.
-- [x] **Version** 0.1.0 → 0.2.0, build 202611300001.
+- [x] **Version** 0.1.0 → 0.2.0, build 202611300001; rebuilt as 202611300002 with the PR review fixes.
       Decision: 0.2.0 on branch juke-app/external-radio-stations with a PR.

@@ -28,7 +28,8 @@ protocol LiveStreamEngine: AnyObject {
 /// Lock screen, Control Center and headphone controls. `SystemLiveControls` in the app.
 @MainActor
 protocol LiveSystemControls: AnyObject {
-    func connect(toggle: @escaping @MainActor () -> Void, play: @escaping @MainActor () -> Void, stop: @escaping @MainActor () -> Void)
+    func connect(toggle: @escaping @MainActor @Sendable () -> Void, play: @escaping @MainActor @Sendable () -> Void,
+                 stop: @escaping @MainActor @Sendable () -> Void)
     func show(station: LiveStation, song: LiveSong?, match: Radio.Track?, playing: Bool)
     func clear()
 }
@@ -68,6 +69,8 @@ final class LiveRadioPlayer {
     @ObservationIgnored private var matchTask: Task<Void, Never>?
     /// Stop pressed by the listener: an interruption ending does not restart the stream.
     @ObservationIgnored private var listenerStopped = false
+    /// Bumped on sign-out, so a reaction request still in flight cannot land on the next account.
+    @ObservationIgnored private var account = 0
 
     init(
         engine: any LiveStreamEngine,
@@ -151,6 +154,14 @@ final class LiveRadioPlayer {
         controls?.clear()
     }
 
+    /// Sign-out or a server change: leaves the station and forgets this account's reactions, including any still being sent.
+    func resetAccount() {
+        leave()
+        account += 1
+        reactions = [:]
+        notice = nil
+    }
+
     private func start() {
         guard let station else { return }
         listenerStopped = false
@@ -185,6 +196,7 @@ final class LiveRadioPlayer {
         guard let parsed = LiveStreamTitle.parse(text), parsed.raw != song?.raw else { return }
         song = parsed
         matchTask?.cancel()
+        isMatching = false
         if let cached = matches[parsed.raw] {
             setMatch(cached)
             return
@@ -194,11 +206,13 @@ final class LiveRadioPlayer {
         isMatching = true
         let search = search
         matchTask = Task { [weak self] in
-            let items = (try? await search(LiveSongMatch.query(for: parsed))) ?? []
+            let items = try? await search(LiveSongMatch.query(for: parsed))
             guard !Task.isCancelled, let self, self.song?.raw == parsed.raw else { return }
+            self.isMatching = false
+            // A failed lookup is not remembered, so the song is looked up again the next time it comes on.
+            guard let items else { self.setMatch(nil); return }
             let found = LiveSongMatch.best(items, for: parsed)
             self.matches[parsed.raw] = .some(found)
-            self.isMatching = false
             self.setMatch(found)
         }
     }
@@ -222,10 +236,14 @@ final class LiveRadioPlayer {
         if let index = next.firstIndex(of: reaction) { next.remove(at: index) } else { next.append(reaction) }
         reactions[id] = next
         notice = nil
+        let account = account
         do {
-            reactions[id] = try await sendReactions(id, next)
+            let saved = try await sendReactions(id, next)
+            guard account == self.account else { return }
+            reactions[id] = saved
             if !next.isEmpty, let name = station?.name { notice = "Noted \(next.suffix(3).joined(separator: " ")) for this song from \(name)." }
         } catch {
+            guard account == self.account else { return }
             notice = "Juke couldn’t save that feeling. Try again in a moment."
         }
     }
@@ -244,14 +262,16 @@ final class AVLiveStreamEngine: LiveStreamEngine {
     var onEvent: (@MainActor (LiveStreamEvent) -> Void)?
 
     private let player = AVPlayer()
-    private let receiver = LiveMetadataReceiver()
+    /// The current item's metadata delegate (the output holds it weakly).
+    private var receiver: LiveMetadataReceiver?
+    /// Bumped on every play and stop, so metadata from a replaced stream is dropped.
+    private var generation = 0
     private var timeControlObservation: NSKeyValueObservation?
     private var itemObservation: NSKeyValueObservation?
     private var observers: [NSObjectProtocol] = []
 
     init() {
         player.automaticallyWaitsToMinimizeStalling = true
-        receiver.onTitle = { [weak self] title in Task { @MainActor in self?.onEvent?(.title(title)) } }
         timeControlObservation = player.observe(\.timeControlStatus, options: [.new]) { [weak self] player, _ in
             let status = player.timeControlStatus
             Task { @MainActor in self?.timeControlChanged(status) }
@@ -268,11 +288,14 @@ final class AVLiveStreamEngine: LiveStreamEngine {
                 }
             }
         })
-        observers.append(center.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.endedOrFailed("The station stopped streaming. Press play to tune in again.") }
+        // Every AVPlayerItem in the app posts these (a Memories video too), so each is checked against this player's item.
+        observers.append(center.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification, object: nil, queue: .main) { [weak self] note in
+            let item = (note.object as? AVPlayerItem).map(ObjectIdentifier.init)
+            Task { @MainActor in self?.endedOrFailed("The station stopped streaming. Press play to tune in again.", item: item) }
         })
-        observers.append(center.addObserver(forName: AVPlayerItem.failedToPlayToEndTimeNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.endedOrFailed("The stream dropped. Press play to tune in again.") }
+        observers.append(center.addObserver(forName: AVPlayerItem.failedToPlayToEndTimeNotification, object: nil, queue: .main) { [weak self] note in
+            let item = (note.object as? AVPlayerItem).map(ObjectIdentifier.init)
+            Task { @MainActor in self?.endedOrFailed("The stream dropped. Press play to tune in again.", item: item) }
         })
     }
 
@@ -280,28 +303,41 @@ final class AVLiveStreamEngine: LiveStreamEngine {
         let session = AVAudioSession.sharedInstance()
         try? session.setCategory(.playback, mode: .default, policy: .longFormAudio)
         try? session.setActive(true)
+        generation += 1
+        let current = generation
         let item = AVPlayerItem(url: url)
+        let receiver = LiveMetadataReceiver()
+        receiver.onTitle = { [weak self] title in
+            Task { @MainActor in
+                guard let self, self.generation == current else { return }
+                self.onEvent?(.title(title))
+            }
+        }
+        self.receiver = receiver
         let output = AVPlayerItemMetadataOutput(identifiers: nil)
         output.setDelegate(receiver, queue: .main)
         item.add(output)
         itemObservation = item.observe(\.status, options: [.new]) { [weak self] item, _ in
             guard item.status == .failed else { return }
             let message = item.error?.localizedDescription ?? ""
-            Task { @MainActor in self?.endedOrFailed("Juke couldn’t tune in. \(message)".trimmingCharacters(in: .whitespaces)) }
+            let id = ObjectIdentifier(item)
+            Task { @MainActor in self?.endedOrFailed("Juke couldn’t tune in. \(message)".trimmingCharacters(in: .whitespaces), item: id) }
         }
         player.replaceCurrentItem(with: item)
         player.play()
     }
 
     func stop() {
+        generation += 1
         player.pause()
         itemObservation = nil
+        receiver = nil
         player.replaceCurrentItem(with: nil)
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
 
-    private func endedOrFailed(_ message: String) {
-        guard player.currentItem != nil else { return }
+    private func endedOrFailed(_ message: String, item: ObjectIdentifier?) {
+        guard let current = player.currentItem, item == ObjectIdentifier(current) else { return }
         onEvent?(.failed(message))
     }
 
@@ -356,14 +392,16 @@ final class SystemLiveControls: LiveSystemControls {
     private var artwork: MPMediaItemArtwork?
     private var lastShown: (station: LiveStation, song: LiveSong?, match: Radio.Track?, playing: Bool)?
 
-    func connect(toggle: @escaping @MainActor () -> Void, play: @escaping @MainActor () -> Void, stop: @escaping @MainActor () -> Void) {
+    func connect(toggle: @escaping @MainActor @Sendable () -> Void, play: @escaping @MainActor @Sendable () -> Void,
+                 stop: @escaping @MainActor @Sendable () -> Void) {
         guard !connected else { return }
         connected = true
         let center = MPRemoteCommandCenter.shared()
-        center.togglePlayPauseCommand.addTarget { _ in MainActor.assumeIsolated { toggle() }; return .success }
-        center.playCommand.addTarget { _ in MainActor.assumeIsolated { play() }; return .success }
-        center.pauseCommand.addTarget { _ in MainActor.assumeIsolated { stop() }; return .success }
-        center.stopCommand.addTarget { _ in MainActor.assumeIsolated { stop() }; return .success }
+        // The system does not promise to call these on the main thread, so each one hops there.
+        center.togglePlayPauseCommand.addTarget { _ in Task { @MainActor in toggle() }; return .success }
+        center.playCommand.addTarget { _ in Task { @MainActor in play() }; return .success }
+        center.pauseCommand.addTarget { _ in Task { @MainActor in stop() }; return .success }
+        center.stopCommand.addTarget { _ in Task { @MainActor in stop() }; return .success }
         setEnabled(false)
     }
 

@@ -16,26 +16,45 @@ import Testing
         var shown: [(String, Bool)] = []
         var cleared = 0
         var toggle: (@MainActor () -> Void)?
-        func connect(toggle: @escaping @MainActor () -> Void, play: @escaping @MainActor () -> Void, stop: @escaping @MainActor () -> Void) { self.toggle = toggle }
+        func connect(toggle: @escaping @MainActor @Sendable () -> Void, play: @escaping @MainActor @Sendable () -> Void,
+                     stop: @escaping @MainActor @Sendable () -> Void) { self.toggle = toggle }
         func show(station: LiveStation, song: LiveSong?, match: Radio.Track?, playing: Bool) { shown.append((station.name, playing)) }
         func clear() { cleared += 1 }
     }
 
     private actor Searches {
         var queries: [String] = []
-        func record(_ query: String) { queries.append(query) }
+        /// How many of the next searches fail, as when the phone is offline.
+        var failuresLeft = 0
+        func record(_ query: String) throws {
+            queries.append(query)
+            if failuresLeft > 0 { failuresLeft -= 1; throw URLError(.notConnectedToInternet) }
+        }
+        func fail(_ count: Int) { failuresLeft = count }
+    }
+
+    /// Holds a reaction request open until `release()`.
+    private actor Gate {
+        private var waiter: CheckedContinuation<Void, Never>?
+        private var open = false
+        func wait() async {
+            if open { return }
+            await withCheckedContinuation { waiter = $0 }
+        }
+        func release() { open = true; waiter?.resume(); waiter = nil }
     }
 
     private static let maria = Radio.Track(spotifyId: "sp-maria", uri: "spotify:track:sp-maria", title: "Maria También", artist: "Khruangbin",
                                            artistId: "a1", album: "Con Todo El Mundo", albumId: "al1", artworkUrl: "https://i.scdn.co/x", durationMs: 1000)
 
-    private func make(results: [Radio.CrateItem] = [], failReactions: Bool = false, searches: Searches = Searches())
+    private func make(results: [Radio.CrateItem] = [], failReactions: Bool = false, searches: Searches = Searches(), gate: Gate? = nil)
         -> (LiveRadioPlayer, FakeEngine, FakeControls) {
         let engine = FakeEngine(), controls = FakeControls()
         let player = LiveRadioPlayer(
             engine: engine, controls: controls,
-            search: { query in await searches.record(query); return results },
+            search: { query in try await searches.record(query); return results },
             sendReactions: { _, reactions in
+                await gate?.wait()
                 if failReactions { throw URLError(.notConnectedToInternet) }
                 return reactions
             }
@@ -50,6 +69,11 @@ import Testing
 
     /// Lets the match lookup's task finish.
     private func settle() async { for _ in 0..<20 { await Task.yield() } }
+
+    /// Waits (a bounded number of turns) for the lookup in flight to finish.
+    private func lookupFinishes(_ player: LiveRadioPlayer) async {
+        for _ in 0..<1000 where player.isMatching { await Task.yield() }
+    }
 
     @Test func playStartsTheStreamAndReportsConnectingThenPlaying() {
         let (player, engine, controls) = make()
@@ -173,6 +197,46 @@ import Testing
         #expect(player.notice != nil)
     }
 
+    @Test func aFailedLookupIsTriedAgainNextTime() async {
+        let searches = Searches()
+        await searches.fail(1)
+        let (player, engine, _) = make(results: [item(Self.maria)], searches: searches)
+        player.play(.kexp)
+        engine.send(.title("Khruangbin - Maria También"))
+        await lookupFinishes(player)
+        #expect(player.match == nil)
+        #expect(!player.isMatching)
+        // Back online: tuning away and back looks the song up again instead of remembering "not on Spotify".
+        player.play(.wers)
+        player.play(.kexp)
+        engine.send(.title("Khruangbin - Maria También"))
+        await lookupFinishes(player)
+        #expect(player.match == Self.maria)
+        #expect(await searches.queries.count == 2)
+    }
+
+    @Test func signingOutForgetsReactionsIncludingOnesStillBeingSent() async {
+        let gate = Gate()
+        let (player, engine, _) = make(results: [item(Self.maria)], gate: gate)
+        player.play(.kexp)
+        engine.send(.title("Khruangbin - Maria También"))
+        await settle()
+        let pending = Task { await player.toggleReaction("🔥") }
+        await settle()
+        #expect(player.currentReactions == ["🔥"])
+        player.resetAccount()
+        await gate.release()
+        await pending.value
+        #expect(!player.isActive)
+        // The next account hears the same song with no reactions carried over.
+        player.play(.kexp)
+        engine.send(.title("Khruangbin - Maria También"))
+        await settle()
+        #expect(player.match == Self.maria)
+        #expect(player.currentReactions.isEmpty)
+        #expect(player.notice == nil)
+    }
+
     @Test func reactionsToggleOnTheMatchedSong() async {
         let (player, engine, _) = make(results: [item(Self.maria)])
         player.play(.kexp)
@@ -261,6 +325,23 @@ import Testing
         #expect(LiveSongMatch.best([track("Maria También", "Khruangbin")], for: song("Khruangbin", "Maria Tambien")) != nil)
         #expect(LiveSongMatch.best([track("Sunflower (feat. Guest)", "Post Malone, Swae Lee")], for: song("Post Malone & Swae Lee", "Sunflower")) != nil)
         #expect(LiveSongMatch.best([track("The Boxer", "Simon & Garfunkel")], for: song("Simon and Garfunkel", "The Boxer")) != nil)
+    }
+
+    @Test func anArtistWhoseNameContainsAnotherIsADifferentArtist() {
+        #expect(LiveSongMatch.best([track("Sexy Boy", "Air Supply")], for: song("Air", "Sexy Boy")) == nil)
+        #expect(LiveSongMatch.best([track("Sexy Boy", "Air")], for: song("Air", "Sexy Boy")) != nil)
+        #expect(LiveSongMatch.best([track("Go With the Flow", "Queens of the Stone Age")], for: song("Queen", "Go With the Flow")) == nil)
+    }
+
+    @Test func titleTextThatNamesTheSongIsKept() {
+        let parts = [track("Shine On You Crazy Diamond (Parts I-V)", "Pink Floyd", id: "a"),
+                     track("Shine On You Crazy Diamond (Parts VI-IX)", "Pink Floyd", id: "b")]
+        #expect(LiveSongMatch.best(parts, for: song("Pink Floyd", "Shine On You Crazy Diamond (Parts VI-IX)"))?.spotifyId == "b")
+        #expect(LiveSongMatch.stripped("Song (Parts I-V)") == "Song (Parts I-V)")
+        #expect(LiveSongMatch.stripped("Song (feat. Guest) [2011 Remaster]") == "Song")
+        #expect(LiveSongMatch.stripped("Song - Live at the BBC") == "Song")
+        #expect(LiveSongMatch.stripped("Song - Radio Edit") == "Song")
+        #expect(LiveSongMatch.stripped("Song - Part Two") == "Song - Part Two")
     }
 
     @Test func rejectsADifferentSongOrArtist() {

@@ -54,6 +54,6 @@ stations, with the current song matched to Spotify so it can be reacted to, save
 
 - Completed: live player, LIVE dial lane, live Now Playing card, add/remove stations (Settings), Spotify matching,
   reactions/save/start-radio, lock screen; unit tests (`LiveRadioPlayerTests.swift`) and a tuner UI test; real WERS and
-  KEXP streams verified in the simulator (play + song titles). Built as 0.2.0 (202611300001).
+  KEXP streams verified in the simulator (play + song titles). Built as 0.2.0 (202611300001), rebuilt as 202611300002 with the PR review fixes.
 - Next: test on a phone (background, lock screen, Bluetooth/CarPlay); consider `.pls`/`.m3u` playlist links in the add form.
 - Blockers: none. Note: `MemoryNextUITests.testNextStepsToTheNextMemoryChronologically` already fails on master.

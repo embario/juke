@@ -145,7 +145,8 @@ final class VibeAppModel {
                                     externalSource: { TransportSource(trackSource: nowPlaying.track?.source) })
         live.onMatchChange = { [weak self] station, track in self?.liveSongChanged(station: station, track: track) }
         watchRadioWhileLive()
-        memoryPlayer.marked = { [weak self] in self?.memoryPlayback = $0 }
+        // A song started from Memories takes over from a live station.
+        memoryPlayer.marked = { [weak self] in self?.live.leave(); self?.memoryPlayback = $0 }
         radio.onTrackChange = { [weak self] track in
             self?.radioTrackChanged(track)
             self?.recognition.noteRadioTrack(track?.spotifyId)
@@ -238,7 +239,8 @@ final class VibeAppModel {
 
     /// Tunes a live station: Juke radio pauses (its song stays ready) and the stream starts straight away.
     func tuneLive(_ station: LiveStation) async {
-        if radio.isOnAir, radio.isPlaying { await radio.pause() }
+        // If Spotify would not pause, the stream does not start on top of it; the radio card shows why.
+        if radio.isOnAir, radio.isPlaying, !(await radio.pause()) { return }
         live.play(station)
     }
 
@@ -333,7 +335,7 @@ final class VibeAppModel {
         } catch { errorMessage = error.localizedDescription }
     }
 
-    func logout() { sessionGeneration = UUID(); vibe.invalidate(); vibe = VibeAPI(); isSending = false; memoryPlayer.reset(); nowPlaying.stopPolling(); recognition.reset(); live.leave(); radio.stop(); memories.reset(); coordinator.reset(); auth.logout(); session = nil; recents.use(accountID: nil); messages = [] }
+    func logout() { sessionGeneration = UUID(); vibe.invalidate(); vibe = VibeAPI(); isSending = false; memoryPlayer.reset(); nowPlaying.stopPolling(); recognition.reset(); live.resetAccount(); radio.stop(); memories.reset(); coordinator.reset(); auth.logout(); session = nil; recents.use(accountID: nil); messages = [] }
 
     func send() async {
         guard let session, let token = session.accessToken else { return }

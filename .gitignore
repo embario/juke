@@ -95,3 +95,4 @@ cli/config.toml
 cli/dist/
 .build/
 .derived-data-mac/
+.derived-data-release/

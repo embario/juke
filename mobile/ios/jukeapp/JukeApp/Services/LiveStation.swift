@@ -136,9 +136,8 @@ enum LiveSongMatch {
         let wantArtist = normalized(primaryArtist(song.artist))
         guard !wantTitle.isEmpty, !wantArtist.isEmpty else { return nil }
         return items.compactMap(\.track).first { track in
-            let title = normalized(stripped(track.title))
-            let artist = normalized(track.artist)
-            return title == wantTitle && (artist.contains(wantArtist) || wantArtist.contains(normalized(primaryArtist(track.artist))))
+            // The same first-credited artist, exactly: "Air" is not "Air Supply", nor "Queen" "Queens of the Stone Age".
+            normalized(stripped(track.title)) == wantTitle && normalized(primaryArtist(track.artist)) == wantArtist
         }
     }
 
@@ -150,13 +149,26 @@ enum LiveSongMatch {
         return words.joined(separator: " ")
     }
 
-    /// Drops "(feat. …)", "[Live]", "- Remastered 2011" and the like.
+    /// Drops credits and release notes such as "(feat. …)", "[Live]" and "- Remastered 2011", but keeps the rest of the
+    /// title: "(Parts I-V)" and "(Parts VI-IX)" are different songs.
     static func stripped(_ title: String) -> String {
-        var value = title
-        for pattern in [#"\s*[\(\[][^\)\]]*[\)\]]"#, #"\s+-\s+.*$"#] {
-            value = value.replacingOccurrences(of: pattern, with: "", options: .regularExpression)
+        var value = title.replacing(#/\s*[\(\[]([^\)\]]*)[\)\]]/#) { match in
+            isAnnotation(String(match.output.1)) ? "" : String(match.output.0)
         }
+        if let suffix = value.firstMatch(of: #/\s+-\s+(.*)$/#), isAnnotation(String(suffix.output.1)) {
+            value.removeSubrange(suffix.range)
+        }
+        value = value.trimmingCharacters(in: .whitespaces)
         return value.isEmpty ? title : value
+    }
+
+    /// A featured artist, a remaster, a live or edited take: notes about a release, not part of the song's name.
+    static func isAnnotation(_ text: String) -> Bool {
+        let value = text.lowercased().trimmingCharacters(in: .whitespaces)
+        return value.contains(#/^(feat\.?|ft\.?|featuring|with)\s/#)
+            || value.contains(#/remaster/#)
+            || value.contains(#/^(live|edit|radio edit|mono|stereo|explicit|clean|single|bonus track)\b/#)
+            || value.contains(#/\b(radio edit|single version|album version|radio version|mono version|stereo version|bonus track)\b/#)
     }
 
     /// The first credited artist ("Artist feat. Guest", "A & B", "A, B" → "Artist" / "A").
