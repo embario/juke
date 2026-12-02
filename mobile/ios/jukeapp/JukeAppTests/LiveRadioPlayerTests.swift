@@ -1,0 +1,425 @@
+import Foundation
+import Testing
+@testable import JukeApp
+
+@MainActor @Suite struct LiveRadioPlayerTests {
+    @MainActor private final class FakeEngine: LiveStreamEngine {
+        var onEvent: (@MainActor (LiveStreamEvent) -> Void)?
+        var played: [URL] = []
+        var stops = 0
+        func play(_ url: URL) { played.append(url) }
+        func stop() { stops += 1 }
+        func send(_ event: LiveStreamEvent) { onEvent?(event) }
+    }
+
+    @MainActor private final class FakeControls: LiveSystemControls {
+        var shown: [(String, Bool)] = []
+        var cleared = 0
+        var toggle: (@MainActor () -> Void)?
+        func connect(toggle: @escaping @MainActor @Sendable () -> Void, play: @escaping @MainActor @Sendable () -> Void,
+                     stop: @escaping @MainActor @Sendable () -> Void) { self.toggle = toggle }
+        func show(station: LiveStation, song: LiveSong?, match: Radio.Track?, playing: Bool) { shown.append((station.name, playing)) }
+        func clear() { cleared += 1 }
+    }
+
+    private actor Searches {
+        var queries: [String] = []
+        /// How many of the next searches fail, as when the phone is offline.
+        var failuresLeft = 0
+        func record(_ query: String) throws {
+            queries.append(query)
+            if failuresLeft > 0 { failuresLeft -= 1; throw URLError(.notConnectedToInternet) }
+        }
+        func fail(_ count: Int) { failuresLeft = count }
+    }
+
+    /// Holds a reaction request open until `release()`.
+    private actor Gate {
+        private var waiter: CheckedContinuation<Void, Never>?
+        private var open = false
+        func wait() async {
+            if open { return }
+            await withCheckedContinuation { waiter = $0 }
+        }
+        func release() { open = true; waiter?.resume(); waiter = nil }
+    }
+
+    private static let maria = Radio.Track(spotifyId: "sp-maria", uri: "spotify:track:sp-maria", title: "Maria También", artist: "Khruangbin",
+                                           artistId: "a1", album: "Con Todo El Mundo", albumId: "al1", artworkUrl: "https://i.scdn.co/x", durationMs: 1000)
+
+    private func make(results: [Radio.CrateItem] = [], failReactions: Bool = false, searches: Searches = Searches(), gate: Gate? = nil)
+        -> (LiveRadioPlayer, FakeEngine, FakeControls) {
+        let engine = FakeEngine(), controls = FakeControls()
+        let player = LiveRadioPlayer(
+            engine: engine, controls: controls,
+            search: { query in try await searches.record(query); return results },
+            sendReactions: { _, reactions in
+                await gate?.wait()
+                if failReactions { throw URLError(.notConnectedToInternet) }
+                return reactions
+            }
+        )
+        return (player, engine, controls)
+    }
+
+    private func item(_ track: Radio.Track) -> Radio.CrateItem {
+        Radio.CrateItem(id: Radio.ID(track.spotifyId), kind: .track, spotifyId: track.spotifyId, title: track.title, subtitle: track.artist,
+                        artworkUrl: track.artworkUrl, track: track)
+    }
+
+    /// Lets the match lookup's task finish.
+    private func settle() async { for _ in 0..<20 { await Task.yield() } }
+
+    /// Waits (a bounded number of turns) for the lookup in flight to finish.
+    private func lookupFinishes(_ player: LiveRadioPlayer) async {
+        for _ in 0..<1000 where player.isMatching { await Task.yield() }
+    }
+
+    @Test func playStartsTheStreamAndReportsConnectingThenPlaying() {
+        let (player, engine, controls) = make()
+        player.play(.kexp)
+        #expect(player.isActive)
+        #expect(player.state == .connecting)
+        #expect(player.isPlaying)
+        #expect(engine.played == [LiveStation.kexp.streamURL])
+        engine.send(.playing)
+        #expect(player.state == .playing)
+        #expect(controls.shown.last?.0 == "KEXP")
+        #expect(controls.shown.last?.1 == true)
+    }
+
+    @Test func stopKeepsTheStationTunedAndPlayRestartsAtTheLiveEdge() {
+        let (player, engine, _) = make()
+        player.play(.wers)
+        engine.send(.playing)
+        player.togglePlayPause()
+        #expect(player.state == .stopped)
+        #expect(player.station == .wers)
+        #expect(engine.stops == 1)
+        player.togglePlayPause()
+        #expect(player.state == .connecting)
+        #expect(engine.played.count == 2)
+    }
+
+    @Test func lockScreenToggleDrivesThePlayer() {
+        let (player, engine, controls) = make()
+        player.play(.wers)
+        engine.send(.playing)
+        controls.toggle?()
+        #expect(player.state == .stopped)
+    }
+
+    @Test func leaveEndsTheStreamAndClearsTheLockScreen() {
+        let (player, engine, controls) = make()
+        player.play(.wers)
+        player.leave()
+        #expect(!player.isActive)
+        #expect(player.state == .idle)
+        #expect(engine.stops == 1)
+        #expect(controls.cleared == 1)
+    }
+
+    @Test func aFailedStreamSaysSoAndStops() {
+        let (player, engine, _) = make()
+        player.play(.wers)
+        engine.send(.failed(""))
+        #expect(!player.isPlaying)
+        if case .failed(let message) = player.state { #expect(!message.isEmpty) } else { Issue.record("expected a failure") }
+        #expect(player.statusCaption != nil)
+    }
+
+    @Test func anInterruptionStopsAndResumesOnlyIfTheListenerDidNotStop() {
+        let (player, engine, _) = make()
+        player.play(.kexp)
+        engine.send(.playing)
+        engine.send(.interrupted)
+        #expect(player.state == .stopped)
+        engine.send(.mayResume)
+        #expect(player.state == .connecting)
+
+        engine.send(.playing)
+        player.stop()
+        engine.send(.mayResume)
+        #expect(player.state == .stopped)
+    }
+
+    @Test func eventsAfterLeavingAreIgnored() {
+        let (player, engine, _) = make()
+        player.play(.kexp)
+        player.leave()
+        engine.send(.playing)
+        engine.send(.title("Khruangbin - Maria También"))
+        #expect(player.state == .idle)
+        #expect(player.song == nil)
+    }
+
+    @Test func theSongOnAirIsMatchedOnSpotifyOnce() async {
+        let searches = Searches()
+        let (player, engine, _) = make(results: [item(Self.maria)], searches: searches)
+        player.play(.kexp)
+        engine.send(.title("Khruangbin - Maria También"))
+        #expect(player.song == LiveSong(artist: "Khruangbin", title: "Maria También", raw: "Khruangbin - Maria También"))
+        await settle()
+        #expect(player.match == Self.maria)
+        #expect(!player.isMatching)
+        // The same title again (streams repeat it) does not search again.
+        engine.send(.title("Khruangbin - Maria También"))
+        await settle()
+        #expect(await searches.queries == ["Maria También Khruangbin"])
+    }
+
+    @Test func aSongNotOnSpotifyHasNoMatch() async {
+        let (player, engine, _) = make(results: [item(Self.maria)])
+        player.play(.wers)
+        engine.send(.title("Local Band - Basement Demo"))
+        await settle()
+        #expect(player.song?.title == "Basement Demo")
+        #expect(player.match == nil)
+        #expect(!player.isMatching)
+    }
+
+    @Test func changingStationsForgetsTheSong() async {
+        let (player, engine, _) = make(results: [item(Self.maria)])
+        player.play(.kexp)
+        engine.send(.title("Khruangbin - Maria También"))
+        await settle()
+        player.play(.wers)
+        #expect(player.song == nil)
+        #expect(player.match == nil)
+    }
+
+    @Test func reactionsNeedASpotifyMatch() async {
+        let (player, engine, _) = make()
+        player.play(.wers)
+        engine.send(.title("Station ID"))
+        await player.toggleReaction("🔥")
+        #expect(player.currentReactions.isEmpty)
+        #expect(player.notice != nil)
+    }
+
+    @Test func aFailedLookupIsTriedAgainNextTime() async {
+        let searches = Searches()
+        await searches.fail(1)
+        let (player, engine, _) = make(results: [item(Self.maria)], searches: searches)
+        player.play(.kexp)
+        engine.send(.title("Khruangbin - Maria También"))
+        await lookupFinishes(player)
+        #expect(player.match == nil)
+        #expect(!player.isMatching)
+        // Back online: tuning away and back looks the song up again instead of remembering "not on Spotify".
+        player.play(.wers)
+        player.play(.kexp)
+        engine.send(.title("Khruangbin - Maria También"))
+        await lookupFinishes(player)
+        #expect(player.match == Self.maria)
+        #expect(await searches.queries.count == 2)
+    }
+
+    @Test func signingOutForgetsReactionsIncludingOnesStillBeingSent() async {
+        let gate = Gate()
+        let (player, engine, _) = make(results: [item(Self.maria)], gate: gate)
+        player.play(.kexp)
+        engine.send(.title("Khruangbin - Maria También"))
+        await settle()
+        let pending = Task { await player.toggleReaction("🔥") }
+        await settle()
+        #expect(player.currentReactions == ["🔥"])
+        player.resetAccount()
+        await gate.release()
+        await pending.value
+        #expect(!player.isActive)
+        // The next account hears the same song with no reactions carried over.
+        player.play(.kexp)
+        engine.send(.title("Khruangbin - Maria También"))
+        await settle()
+        #expect(player.match == Self.maria)
+        #expect(player.currentReactions.isEmpty)
+        #expect(player.notice == nil)
+    }
+
+    @Test func reactionsToggleOnTheMatchedSong() async {
+        let (player, engine, _) = make(results: [item(Self.maria)])
+        player.play(.kexp)
+        engine.send(.title("Khruangbin - Maria También"))
+        await settle()
+        await player.toggleReaction("🔥")
+        #expect(player.currentReactions == ["🔥"])
+        await player.toggleReaction("🔥")
+        #expect(player.currentReactions.isEmpty)
+    }
+}
+
+@MainActor @Suite struct LiveStationStoreTests {
+    private func defaults() -> UserDefaults { UserDefaults(suiteName: "live.tests.\(UUID().uuidString)")! }
+
+    @Test func builtInStationsAreWERSAndKEXPInFrequencyOrder() {
+        let store = LiveStationStore(defaults: defaults())
+        #expect(store.stations.map(\.name) == ["WERS", "KEXP"])
+        #expect(store.stations.map(\.frequency) == [88.9, 90.3])
+        #expect(store.stations.allSatisfy { $0.streamURL.scheme == "https" })
+    }
+
+    @Test func addedStationsAreSavedAndSorted() throws {
+        let suite = defaults()
+        let store = LiveStationStore(defaults: suite)
+        let added = try store.add(name: " WFUV ", frequency: "90,7", streamURL: "https://onair.wfuv.org/onair-hi")
+        #expect(added.name == "WFUV")
+        #expect(added.frequency == 90.7)
+        #expect(!added.isBuiltIn)
+        #expect(store.stations.map(\.name) == ["WERS", "KEXP", "WFUV"])
+        let reloaded = LiveStationStore(defaults: suite)
+        #expect(reloaded.stations.map(\.name) == ["WERS", "KEXP", "WFUV"])
+        reloaded.remove(added.id)
+        #expect(LiveStationStore(defaults: suite).custom.isEmpty)
+    }
+
+    @Test func builtInStationsCannotBeRemoved() {
+        let store = LiveStationStore(defaults: defaults())
+        store.remove(LiveStation.wers.id)
+        #expect(store.station(LiveStation.wers.id) != nil)
+    }
+
+    @Test func badInputIsExplained() {
+        #expect(throws: LiveStationStore.ValidationError.missingName) { try LiveStationStore.validate(name: "  ", frequency: "90.3", streamURL: "https://a.b/c") }
+        #expect(throws: LiveStationStore.ValidationError.badFrequency) { try LiveStationStore.validate(name: "X", frequency: "120", streamURL: "https://a.b/c") }
+        #expect(throws: LiveStationStore.ValidationError.badFrequency) { try LiveStationStore.validate(name: "X", frequency: "FM", streamURL: "https://a.b/c") }
+        #expect(throws: LiveStationStore.ValidationError.badURL) { try LiveStationStore.validate(name: "X", frequency: "90.3", streamURL: "wers.org") }
+        #expect(throws: LiveStationStore.ValidationError.badURL) { try LiveStationStore.validate(name: "X", frequency: "90.3", streamURL: "ftp://a.b/c") }
+    }
+}
+
+@Suite struct LiveStreamTitleTests {
+    @Test func splitsArtistAndTitle() {
+        #expect(LiveStreamTitle.parse("Phoebe Bridgers - Bobby") == LiveSong(artist: "Phoebe Bridgers", title: "Bobby", raw: "Phoebe Bridgers - Bobby"))
+        #expect(LiveStreamTitle.parse("'Eva Walker - Early'")?.title == "Early")
+        // Only the first " - " separates the artist; the rest belongs to the title.
+        #expect(LiveStreamTitle.parse("Wilco - Jesus, Etc. - Live")?.title == "Jesus, Etc. - Live")
+    }
+
+    @Test func keepsTextThatIsNotASong() {
+        let song = LiveStreamTitle.parse("KEXP 90.3 FM")
+        #expect(song?.artist == "")
+        #expect(song?.title == "KEXP 90.3 FM")
+        #expect(song?.hasArtistAndTitle == false)
+        #expect(LiveStreamTitle.parse("  ") == nil)
+        #expect(LiveStreamTitle.parse(nil) == nil)
+    }
+}
+
+@Suite struct LiveSongMatchTests {
+    private func track(_ title: String, _ artist: String, id: String = "id") -> Radio.CrateItem {
+        let track = Radio.Track(spotifyId: id, uri: "spotify:track:\(id)", title: title, artist: artist, artistId: nil, album: nil,
+                                albumId: nil, artworkUrl: nil, durationMs: 1)
+        return Radio.CrateItem(id: Radio.ID(id), kind: .track, spotifyId: id, title: title, subtitle: artist, artworkUrl: nil, track: track)
+    }
+
+    private func song(_ artist: String, _ title: String) -> LiveSong { LiveSong(artist: artist, title: title, raw: "\(artist) - \(title)") }
+
+    @Test func picksTheSameSongBySameArtist() {
+        let items = [track("Bobby (Cover)", "Someone Else", id: "x"), track("Bobby", "Phoebe Bridgers", id: "pb")]
+        #expect(LiveSongMatch.best(items, for: song("Phoebe Bridgers", "Bobby"))?.spotifyId == "pb")
+    }
+
+    @Test func toleratesRemastersFeaturesAccentsAndAmpersands() {
+        #expect(LiveSongMatch.best([track("Heroes - 2017 Remaster", "David Bowie")], for: song("David Bowie", "Heroes")) != nil)
+        #expect(LiveSongMatch.best([track("Maria También", "Khruangbin")], for: song("Khruangbin", "Maria Tambien")) != nil)
+        #expect(LiveSongMatch.best([track("Sunflower (feat. Guest)", "Post Malone, Swae Lee")], for: song("Post Malone & Swae Lee", "Sunflower")) != nil)
+        #expect(LiveSongMatch.best([track("The Boxer", "Simon & Garfunkel")], for: song("Simon and Garfunkel", "The Boxer")) != nil)
+    }
+
+    @Test func anArtistWhoseNameContainsAnotherIsADifferentArtist() {
+        #expect(LiveSongMatch.best([track("Sexy Boy", "Air Supply")], for: song("Air", "Sexy Boy")) == nil)
+        #expect(LiveSongMatch.best([track("Sexy Boy", "Air")], for: song("Air", "Sexy Boy")) != nil)
+        #expect(LiveSongMatch.best([track("Go With the Flow", "Queens of the Stone Age")], for: song("Queen", "Go With the Flow")) == nil)
+    }
+
+    @Test func titleTextThatNamesTheSongIsKept() {
+        let parts = [track("Shine On You Crazy Diamond (Parts I-V)", "Pink Floyd", id: "a"),
+                     track("Shine On You Crazy Diamond (Parts VI-IX)", "Pink Floyd", id: "b")]
+        #expect(LiveSongMatch.best(parts, for: song("Pink Floyd", "Shine On You Crazy Diamond (Parts VI-IX)"))?.spotifyId == "b")
+        #expect(LiveSongMatch.stripped("Song (Parts I-V)") == "Song (Parts I-V)")
+        #expect(LiveSongMatch.stripped("Song (feat. Guest) [2011 Remaster]") == "Song")
+        #expect(LiveSongMatch.stripped("Song - Live at the BBC") == "Song")
+        #expect(LiveSongMatch.stripped("Song - Radio Edit") == "Song")
+        #expect(LiveSongMatch.stripped("Song - Part Two") == "Song - Part Two")
+    }
+
+    @Test func rejectsADifferentSongOrArtist() {
+        #expect(LiveSongMatch.best([track("Early Days", "Eva Walker")], for: song("Eva Walker", "Early")) == nil)
+        #expect(LiveSongMatch.best([track("Early", "Someone Else")], for: song("Eva Walker", "Early")) == nil)
+        #expect(LiveSongMatch.best([track("Bobby", "Phoebe Bridgers")], for: LiveSong(artist: "", title: "Bobby", raw: "Bobby")) == nil)
+    }
+}
+
+@Suite struct LiveDialTests {
+    @Test func overlappingLiveChipsAreNudgedApart() {
+        let close = LiveStation(id: "c", name: "WBUR", frequency: 89.1, streamURL: URL(string: "https://x.y")!, city: nil, isBuiltIn: false)
+        let positions = LiveDial.displayFrequencies([LiveStation.kexp, close, LiveStation.wers])
+        #expect(positions["builtin.wers"] == 88.9)
+        let wbur = positions["c"]!, kexp = positions["builtin.kexp"]!
+        #expect(wbur - 88.9 >= LiveDial.spacing - 0.0001)
+        #expect(kexp - wbur >= LiveDial.spacing - 0.0001)
+    }
+
+    @Test func farApartChipsStayOnTheirFrequencies() {
+        let positions = LiveDial.displayFrequencies([LiveStation.wers, LiveStation.kexp])
+        #expect(positions["builtin.wers"] == 88.9)
+        #expect(positions["builtin.kexp"] == 90.3)
+    }
+
+    @Test func aDragSettlesOnTheNearestStationOfEitherKind() {
+        let juke = [FMDial.Slot(mark: .station("mine"), frequency: 95.1), FMDial.Slot(mark: .newStation, frequency: FMDial.newSlot)]
+        let live = [LiveStation.wers, LiveStation.kexp]
+        #expect(LiveDial.nearest(to: 90.0, juke: juke, live: live)?.target == .live("builtin.kexp"))
+        #expect(LiveDial.nearest(to: 94.0, juke: juke, live: live)?.target == .juke(.station("mine")))
+        #expect(LiveDial.nearest(to: 88.2, juke: juke, live: live)?.target == .live("builtin.wers"))
+        #expect(LiveDial.nearest(to: 110, juke: juke, live: live)?.target == .juke(.newStation))
+    }
+}
+
+@MainActor @Suite struct PlayerTransportLiveTests {
+    @MainActor private final class FakeRadio: TransportRadio {
+        var isOnAir = true
+        var isPlaying = false
+        var calls: [String] = []
+        func previous() async { calls.append("previous") }
+        func togglePlayPause() async { calls.append("toggle") }
+        func skip() async { calls.append("skip") }
+    }
+
+    @MainActor private final class FakeLive: TransportLive {
+        var isActive = true
+        var isPlaying = true
+        var toggles = 0
+        func togglePlayPause() { toggles += 1; isPlaying.toggle() }
+    }
+
+    private func make() -> (PlayerTransport, FakeRadio, FakeLive) {
+        let radio = FakeRadio(), live = FakeLive()
+        return (PlayerTransport(radio: radio, live: live, token: { "t" }, externalIsPlaying: { false }, externalSource: { .uncontrollable }), radio, live)
+    }
+
+    @Test func aLiveStationOwnsPlayStopAndHasNoSkipping() async {
+        let (transport, radio, live) = make()
+        #expect(transport.drivesLive)
+        #expect(transport.isControllable)
+        #expect(!transport.canStep)
+        #expect(transport.isPlaying)
+        await transport.press(.playPause)
+        #expect(live.toggles == 1)
+        #expect(!transport.isPlaying)
+        await transport.press(.next)
+        await transport.press(.previous)
+        #expect(live.toggles == 1)
+        #expect(radio.calls.isEmpty)
+    }
+
+    @Test func withoutALiveStationJukeRadioIsInCharge() async {
+        let (transport, radio, live) = make()
+        live.isActive = false
+        #expect(transport.canStep)
+        await transport.press(.next)
+        #expect(radio.calls == ["skip"])
+        #expect(live.toggles == 0)
+    }
+}

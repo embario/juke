@@ -72,6 +72,35 @@ final class RadioTunerUITests: XCTestCase {
         add(shot("Radio-drawer-open-large-text"))
     }
 
+    @MainActor
+    func testLiveStationPlaysFromTheDialAndJukeRadioComesBack() {
+        let app = launch()
+        let handle = app.buttons["radio.tuner.handle"]
+        XCTAssertTrue(handle.waitForExistence(timeout: 15))
+        handle.tap()
+        XCTAssertTrue(waitForLabel(handle, "Tuner, open"))
+        let kexp = app.descendants(matching: .any)["dial.live.KEXP"]
+        XCTAssertTrue(kexp.waitForExistence(timeout: 5))
+        kexp.tap()
+        // The fixture stream "plays" Maria También, matched on Spotify.
+        let title = app.staticTexts["live.title"]
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        XCTAssertTrue(waitForLabel(title, "Maria También"))
+        add(shot("Radio-live-KEXP"))
+        let playStop = app.buttons["live.playStop"]
+        XCTAssertTrue(waitForLabel(playStop, "Stop"))
+        playStop.tap()
+        XCTAssertTrue(waitForLabel(playStop, "Play"))
+        // Tuning a Juke station hands the radio back to Juke.
+        let handleNow = app.buttons["radio.tuner.handle"]
+        if handleNow.label == "Tuner, closed" { handleNow.tap() }
+        let mine = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'My Station,'")).firstMatch
+        XCTAssertTrue(mine.waitForExistence(timeout: 5))
+        mine.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["live.card"].waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["radio.playPause"].waitForExistence(timeout: 5))
+    }
+
     private func waitForLabel(_ element: XCUIElement, _ label: String) -> Bool {
         let expectation = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", label), object: element)
         return XCTWaiter().wait(for: [expectation], timeout: 5) == .completed

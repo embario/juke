@@ -76,6 +76,7 @@ struct TunerDrawer: View {
     }
 
     private var readout: String {
+        if let live = model.live.station { return "\(live.name) · FM \(live.frequencyLabel) · LIVE" }
         guard let tuned = model.radio.tunedStation else { return "Tuner" }
         return "\(tuned.name) · FM \(tuned.frequencyLabel)"
     }
@@ -84,9 +85,17 @@ struct TunerDrawer: View {
 enum TunerDrawerStyle {
     /// The handle's height: the part that is always on screen.
     static let handleHeight: CGFloat = 52
-    /// The dial and its padding, shown when open, and the readout line under it.
-    static let dialBase: CGFloat = 112
+    /// The dial (with its LIVE lane) and its padding, shown when open, and the readout line under it.
+    static let dialBase: CGFloat = 112 + LiveDial.laneHeight
     static let readoutHeight: CGFloat = 26
+    /// DEBUG screenshots: `--uitesting-tuner-open` starts with the dial showing.
+    static var startsOpen: Bool {
+        #if DEBUG
+        ProcessInfo.processInfo.arguments.contains("--uitesting-tuner-open")
+        #else
+        false
+        #endif
+    }
     /// Space kept under the card's content so the closed handle never covers it.
     static let reserve: CGFloat = handleHeight + 8
 }

@@ -55,12 +55,16 @@ struct RadioScreen: View {
 
     var body: some View {
         let radio = model.radio
-        let issue = previewIssue ?? radio.issue
+        // Spotify problems don't concern a live station's stream.
+        let issue = model.live.isActive ? nil : previewIssue ?? radio.issue
         // Flicking the dial to "+ New" eases the card away and the wizard in (and back again).
         ZStack {
             if case .newStation(let draft) = model.coordinator.radioRoute {
                 NewStationScreen(draft: draft)
                     .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+            } else if model.live.isActive {
+                LiveNowPlayingCard()
+                    .transition(reduceMotion ? .opacity : .scale(scale: 0.94).combined(with: .opacity))
             } else if !radio.hasTunedIn {
                 FirstRunCard().transition(.opacity)
             } else {
@@ -69,6 +73,7 @@ struct RadioScreen: View {
             }
         }
         .animation(reduceMotion ? nil : .smooth(duration: 0.5), value: isNewStation)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.4), value: model.live.isActive)
         .navigationTitle(model.coordinator.radioRoute == .nowPlaying ? "Radio" : "New station")
         .navigationBarTitleDisplayMode(.inline)
         .background(VibeBackground(atmosphere: model.atmosphere))
@@ -85,6 +90,7 @@ struct RadioScreen: View {
         }
         .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: issuePresentation.visibleIssue(for: issue))
         .onChange(of: issue) { _, current in issuePresentation.observe(current) }
+        .sheet(isPresented: Binding(get: { model.addingLiveStation && model.tab == .radio }, set: { model.addingLiveStation = $0 })) { AddLiveStationSheet() }
         // Every failed Next is answered, including the same answer as last time and one already dismissed.
         .onChange(of: radio.failedPresses, initial: true) { _, presses in issuePresentation.observePress(presses, issue: issue) }
     }
@@ -115,6 +121,20 @@ private struct FirstRunCard: View {
             }
             .buttonStyle(.borderedProminent).controlSize(.large).tint(model.atmosphere.primary)
             .disabled(model.radio.isBusy)
+            // Live radio needs no Spotify: a way in from the very first screen.
+            VStack(spacing: 8) {
+                Text("Or tune in to live radio").font(.footnote).foregroundStyle(.secondary)
+                HStack(spacing: 10) {
+                    ForEach(model.liveStations.stations.prefix(3)) { station in
+                        Button { Task { await model.tuneLive(station) } } label: {
+                            Text("\(station.name) \(station.frequencyLabel)").font(.subheadline.weight(.semibold))
+                        }
+                        .buttonStyle(.bordered).tint(model.atmosphere.primary)
+                        .accessibilityIdentifier("radio.firstRun.live.\(station.name)")
+                    }
+                }
+            }
+            .padding(.top, 8)
             Spacer()
         }.padding(24)
     }
@@ -125,7 +145,7 @@ private struct NowPlayingCard: View {
     @State private var visibleHeight: CGFloat = 900
     @State private var containerWidth: CGFloat = 390
     @State private var detail: DetailRoute?
-    @State private var tunerOpen = false
+    @State private var tunerOpen = TunerDrawerStyle.startsOpen
     /// The record went into its sleeve: the actions sheet, and the album to open once it has closed.
     @State private var sleeveSheet = false
     @State private var pendingDetail: DetailRoute?
@@ -314,6 +334,7 @@ private struct Transport: View {
             Button("Save this moment", systemImage: "bookmark") { Task { await radio.saveMoment() } }
             Button("Put the record away", systemImage: "tray.and.arrow.down") { Task { await radio.putAway() } }
             Button("Lyrics", systemImage: "text.quote") { lyricsSoon = true }
+            Button("Add a live station", systemImage: "antenna.radiowaves.left.and.right") { model.addingLiveStation = true }
         } label: { Image(systemName: "ellipsis.circle").font(.title2).frame(minWidth: 44, minHeight: 44) }
             .accessibilityIdentifier("radio.more")
     }
@@ -668,10 +689,15 @@ struct PlayerControlButtons: View {
 
     var body: some View {
         let transport = model.transport
+        // A live stream plays or stops; it has no previous or next song.
+        let live = transport.drivesLive
         HStack(spacing: 0) {
             control("backward.fill", "Previous song", id: "player.previous") { await transport.press(.previous) }
-            control(transport.isPlaying ? "pause.fill" : "play.fill", transport.isPlaying ? "Pause" : "Play", id: "player.playPause") { await transport.press(.playPause) }
+                .disabled(!transport.canStep)
+            control(transport.isPlaying ? (live ? "stop.fill" : "pause.fill") : "play.fill",
+                    transport.isPlaying ? (live ? "Stop" : "Pause") : "Play", id: "player.playPause") { await transport.press(.playPause) }
             control("forward.fill", "Next song", id: "player.next") { await transport.press(.next) }
+                .disabled(!transport.canStep)
         }
         .disabled(!transport.isControllable)
         .onChange(of: model.nowPlaying.isPlaying) { _, _ in transport.observed() }
@@ -707,7 +733,12 @@ struct MiniPlayerPill: View {
         // below it, centred in the island and so in the viewport, whatever the text says.
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                if radio.isOnAir, let track = radio.track {
+                if let station = model.live.station {
+                    let live = model.live
+                    MiniPlayerArtwork(url: live.match?.artworkURL, local: nil, tint: model.atmosphere.primary)
+                    titles(live.match?.title ?? live.song?.title ?? station.name,
+                           live.statusCaption ?? "\(live.match?.artist ?? live.song?.artist ?? "Live") · \(station.name) \(station.frequencyLabel)")
+                } else if radio.isOnAir, let track = radio.track {
                     MiniPlayerArtwork(url: track.artworkURL, local: nil, tint: model.atmosphere.primary)
                     // A paused song stays here with its controls; the line says why nothing is playing.
                     titles(track.title, failure ?? radio.status.caption ?? track.artist, warning: failure != nil)
@@ -717,7 +748,7 @@ struct MiniPlayerPill: View {
                            model.nowPlaying.track.map { "\($0.artist) · \($0.source)" } ?? model.nowPlaying.status)
                 }
                 Spacer(minLength: 0)
-                if !radio.isOnAir {
+                if !radio.isOnAir, !model.live.isActive {
                     Menu {
                         Button(model.nowPlaying.isListeningAroundMe ? "Stop Around Me" : "Identify Around Me") { Task { await model.nowPlaying.setAroundMe(!model.nowPlaying.isListeningAroundMe) } }
                         Text("Apple Music and connected Spotify playback are checked automatically while Juke is active.")
@@ -732,7 +763,7 @@ struct MiniPlayerPill: View {
         .shadow(color: .black.opacity(MiniPlayerStyle.shadowOpacity), radius: MiniPlayerStyle.shadowRadius, y: 4)
         .padding(.horizontal, embedded ? 0 : 16).padding(.top, embedded ? 2 : 6).padding(.bottom, embedded ? 6 : 8)
         .contentShape(Rectangle())
-        .onTapGesture { if radio.isOnAir { model.tab = .radio } }
+        .onTapGesture { if radio.isOnAir || model.live.isActive { model.tab = .radio } }
         .background { Color.clear.accessibilityIdentifier("player.island") }
         // Away from Radio there is no banner: each failed press says why here, then the artist returns.
         .task(id: radio.failedPresses) {
