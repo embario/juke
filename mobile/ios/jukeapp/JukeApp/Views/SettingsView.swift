@@ -7,6 +7,7 @@ struct SettingsView: View {
     @State private var loaded = false
     @AppStorage("juke.settings.appearance") private var appearanceRaw = AppearanceChoice.system.rawValue
     @AppStorage(JukeRecognitionSetting.key) private var recognizeMusic = true
+    @AppStorage(JukeLockSetting.key) private var lockWithFaceID = true
     @AppStorage("vibe.chatTextSize") private var chatTextSize = 17.0
     @AppStorage("juke.settings.crateFlipDirection") private var flipRaw = CrateFlipDirection.sideToSide.rawValue
 
@@ -72,11 +73,17 @@ struct SettingsView: View {
                 Text("iOS does not expose a universal queue or another app's raw audio. Juke reads Apple Music's current item, checks linked Spotify playback through Juke, and uses the microphone only when you enable Around Me.").font(.caption).foregroundStyle(.secondary)
             }
             Section("Privacy lock") {
-                Picker("Lock after", selection: Bindable(model.lock).lockAfterMinutes) {
-                    Text("Immediately").tag(0); Text("1 minute").tag(1); Text("5 minutes").tag(5); Text("15 minutes").tag(15)
+                Toggle("Lock with Face ID", isOn: $lockWithFaceID)
+                    .accessibilityIdentifier("settings.lockWithFaceID")
+                if lockWithFaceID {
+                    Picker("Lock after", selection: Bindable(model.lock).lockAfterMinutes) {
+                        Text("Immediately").tag(0); Text("1 minute").tag(1); Text("5 minutes").tag(5); Text("15 minutes").tag(15)
+                    }
+                    Button("Lock now") { model.lock.lockNow() }
+                    Text("Face ID or your passcode is asked when you come back after this long away, and on a fresh launch.").font(.caption).foregroundStyle(.secondary)
+                } else {
+                    Text("Juke opens straight away, without Face ID or your passcode. Your chats stay encrypted on this phone.").font(.caption).foregroundStyle(.secondary)
                 }
-                Button("Lock now") { model.lock.lockNow() }
-                Text("Face ID or your passcode is asked when you come back after this long away, and on a fresh launch.").font(.caption).foregroundStyle(.secondary)
             }
             Section("Chat") {
                 HStack {

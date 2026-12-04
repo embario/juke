@@ -85,8 +85,8 @@ struct TunerDrawer: View {
 enum TunerDrawerStyle {
     /// The handle's height: the part that is always on screen.
     static let handleHeight: CGFloat = 52
-    /// The dial (with its LIVE lane) and its padding, shown when open, and the readout line under it.
-    static let dialBase: CGFloat = 112 + LiveDial.laneHeight
+    /// The dial and its padding, shown when open, and the readout line under it.
+    static let dialBase: CGFloat = 112
     static let readoutHeight: CGFloat = 26
     /// DEBUG screenshots: `--uitesting-tuner-open` starts with the dial showing.
     static var startsOpen: Bool {

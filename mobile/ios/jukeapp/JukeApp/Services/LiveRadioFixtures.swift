@@ -32,5 +32,10 @@ enum LiveRadioFixtures {
     }
 
     static let sendReactions: @Sendable (String, [String]) async throws -> [String] = { _, reactions in reactions }
+
+    /// KEXP's playlist feed: the same song the fixture stream announces (KEXP's stream itself names the show).
+    static let playlist: @Sendable (LivePlaylist) async throws -> LivePlaylistEntry? = { _ in
+        .song(LiveSong(artist: "Khruangbin", title: "Maria También", raw: "Khruangbin - Maria También"))
+    }
 }
 #endif

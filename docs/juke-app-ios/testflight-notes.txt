@@ -1,12 +1,10 @@
-Juke 0.2.0 (202612040003) — live radio: WERS and KEXP on the dial
+Juke 0.2.1 (202612040004) — one tuner for every station, an optional lock, KEXP songs on Spotify
 
 Test:
-• Open the tuner at the bottom of Radio. Above your Juke stations there's a new LIVE lane with WERS 88.9 and KEXP 90.3. Tap one (or drag the dial onto it): your Juke song pauses and the station starts playing live within a few seconds.
-• Lock the phone or switch apps: the station keeps playing. The lock screen and Control Center show the station and the song on air, with play and stop (no skip, it's live).
-• While a live station plays, the card shows the song the DJ is playing. When Juke finds it on Spotify you'll see the artwork, and you can tap the artist or album, react with an emoji, or use ••• → Save this moment / Start radio from this song.
-• Songs Juke can't find on Spotify say "Not on Spotify"; reactions and saving are greyed out for those.
-• The big button is stop/play. Stop, wait a minute, press play: you rejoin the broadcast live, not where you left off.
-• To get back to Juke radio, tap any of your stations on the dial (or ••• → Back to My Station). The stream stops and that station starts on Spotify.
-• Add your own station: Settings → Live radio → Add a live station (or ••• on Radio). Give it a name, a frequency and the station's stream link; it starts playing straight away and sits on the dial. Swipe it away in Settings to remove it.
-• The first-run screen also offers WERS and KEXP, so live radio works before you start your Juke station.
-• Songs heard on WERS and KEXP aren't added to your listening history on their own; only your reactions and saves count.
+• Open the tuner at the bottom of Radio. Your stations and the live ones (WERS, KEXP, any you added) now sit together on one row of same-size cards, in frequency order. Live cards have a red dot and say LIVE. The old strip above the dial is gone, so the tuner is shorter.
+• Cards stay in frequency order. Where they're crowded (WERS 88.9 next to a station of yours on 88.7), they spread out side by side and each still shows its real frequency. Drag the dial onto any card, or tap it, to tune in. A slow drag that pauses before you let go now stops on the card under the needle instead of sliding past it.
+• Dial from one of your stations onto WERS or KEXP: the tuner stays open, so you can keep dialling.
+• Tap "+ New" on the dial (or drag past the last station onto it): choose Juke station to make one of yours, or Live station to add a stream.
+• Settings → Privacy lock → turn off "Lock with Face ID". Leave Juke, come back, and force-quit and reopen it: it opens straight away with no Face ID or passcode. Turn it back on and the lock returns as before.
+• Tune to KEXP. The card now shows the song actually on air (the one on KEXP's playlist) instead of the show's name, and finds it on Spotify with artwork, reactions and saving. When the DJ is talking it says "Between songs" rather than "Not on Spotify"; the show's name sits under the station name.
+• On other stations, songs Juke missed before (e.g. a title with extra words) are now tried a second way, and a song that couldn't be looked up because you were offline is looked up again next time.

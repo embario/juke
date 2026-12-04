@@ -54,6 +54,10 @@ final class LiveRadioPlayer {
     /// The Spotify track for `song`, when one was found.
     private(set) var match: Radio.Track?
     private(set) var isMatching = false
+    /// For a station read from its playlist feed: the stream's own text, which names the DJ and show.
+    private(set) var program: String?
+    /// The playlist feed says the DJ is talking (or an ID or ad is on) rather than a song.
+    private(set) var onAirBreak = false
     /// Reactions per Spotify track id.
     private(set) var reactions: [String: [String]] = [:]
     var notice: String?
@@ -65,8 +69,13 @@ final class LiveRadioPlayer {
     @ObservationIgnored private let controls: (any LiveSystemControls)?
     @ObservationIgnored private let search: @Sendable (String) async throws -> [Radio.CrateItem]
     @ObservationIgnored private let sendReactions: @Sendable (String, [String]) async throws -> [String]
-    @ObservationIgnored private var matches: [String: Radio.Track?] = [:]
+    @ObservationIgnored private let readPlaylist: @Sendable (LivePlaylist) async throws -> LivePlaylistEntry?
+    /// How often a station's playlist feed is read while it plays.
+    @ObservationIgnored var playlistInterval: Duration = .seconds(20)
+    /// Songs found on Spotify, by the stream's text. Misses aren't kept, so a song is looked up again next time.
+    @ObservationIgnored private var matches: [String: Radio.Track] = [:]
     @ObservationIgnored private var matchTask: Task<Void, Never>?
+    @ObservationIgnored private var playlistTask: Task<Void, Never>?
     /// Stop pressed by the listener: an interruption ending does not restart the stream.
     @ObservationIgnored private var listenerStopped = false
     /// Bumped on sign-out, so a reaction request still in flight cannot land on the next account.
@@ -76,12 +85,14 @@ final class LiveRadioPlayer {
         engine: any LiveStreamEngine,
         controls: (any LiveSystemControls)? = nil,
         search: @escaping @Sendable (String) async throws -> [Radio.CrateItem],
-        sendReactions: @escaping @Sendable (String, [String]) async throws -> [String]
+        sendReactions: @escaping @Sendable (String, [String]) async throws -> [String],
+        playlist: @escaping @Sendable (LivePlaylist) async throws -> LivePlaylistEntry? = { _ in nil }
     ) {
         self.engine = engine
         self.controls = controls
         self.search = search
         self.sendReactions = sendReactions
+        self.readPlaylist = playlist
         engine.onEvent = { [weak self] event in self?.handle(event) }
         controls?.connect(
             toggle: { [weak self] in self?.togglePlayPause() },
@@ -115,6 +126,8 @@ final class LiveRadioPlayer {
     func play(_ next: LiveStation) {
         if station?.id != next.id {
             song = nil
+            program = nil
+            onAirBreak = false
             setMatch(nil)
             matchTask?.cancel()
             notice = nil
@@ -137,6 +150,7 @@ final class LiveRadioPlayer {
         guard station != nil else { return }
         listenerStopped = true
         engine.stop()
+        stopPlaylist()
         state = .stopped
         publish()
     }
@@ -145,10 +159,13 @@ final class LiveRadioPlayer {
     func leave() {
         guard station != nil else { return }
         engine.stop()
+        stopPlaylist()
         matchTask?.cancel()
         station = nil
         state = .idle
         song = nil
+        program = nil
+        onAirBreak = false
         setMatch(nil)
         notice = nil
         controls?.clear()
@@ -167,6 +184,7 @@ final class LiveRadioPlayer {
         listenerStopped = false
         state = .connecting
         engine.play(station.streamURL)
+        startPlaylist()
         publish()
     }
 
@@ -179,11 +197,17 @@ final class LiveRadioPlayer {
             if state != .stopped { state = .playing }
         case .failed(let message):
             engine.stop()
+            stopPlaylist()
             state = .failed(message.isEmpty ? "This station isn’t streaming right now. Try again in a moment." : message)
         case .title(let text):
-            songChanged(text)
+            if station?.playlist != nil {
+                let text = text.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "'\"")))
+                program = text.isEmpty ? nil : text
+            } else if let parsed = LiveStreamTitle.parse(text) {
+                songChanged(parsed)
+            }
         case .interrupted:
-            if isPlaying { engine.stop(); state = .stopped }
+            if isPlaying { engine.stop(); stopPlaylist(); state = .stopped }
         case .mayResume:
             if state == .stopped, !listenerStopped { start() }
         }
@@ -192,8 +216,9 @@ final class LiveRadioPlayer {
 
     // MARK: The song on air
 
-    private func songChanged(_ text: String) {
-        guard let parsed = LiveStreamTitle.parse(text), parsed.raw != song?.raw else { return }
+    private func songChanged(_ parsed: LiveSong) {
+        onAirBreak = false
+        guard parsed.raw != song?.raw else { return }
         song = parsed
         matchTask?.cancel()
         isMatching = false
@@ -206,15 +231,54 @@ final class LiveRadioPlayer {
         isMatching = true
         let search = search
         matchTask = Task { [weak self] in
-            let items = try? await search(LiveSongMatch.query(for: parsed))
+            var found: Radio.Track?
+            for query in LiveSongMatch.queries(for: parsed) {
+                // A failed search ends the lookup without an answer; the song is looked up again next time it's on.
+                guard let items = try? await search(query), !Task.isCancelled else { break }
+                found = LiveSongMatch.best(items, for: parsed)
+                if found != nil { break }
+            }
             guard !Task.isCancelled, let self, self.song?.raw == parsed.raw else { return }
             self.isMatching = false
-            // A failed lookup is not remembered, so the song is looked up again the next time it comes on.
-            guard let items else { self.setMatch(nil); return }
-            let found = LiveSongMatch.best(items, for: parsed)
-            self.matches[parsed.raw] = .some(found)
+            if let found { self.matches[parsed.raw] = found }
             self.setMatch(found)
         }
+    }
+
+    // MARK: Playlist feed
+
+    private func startPlaylist() {
+        playlistTask?.cancel()
+        guard let station, let source = station.playlist else { playlistTask = nil; return }
+        let read = readPlaylist, interval = playlistInterval, id = station.id
+        playlistTask = Task { [weak self] in
+            while !Task.isCancelled {
+                let entry = try? await read(source)
+                guard !Task.isCancelled else { return }
+                guard let self, self.station?.id == id else { return }
+                if let entry { self.playlistChanged(entry) }
+                try? await Task.sleep(for: interval)
+            }
+        }
+    }
+
+    private func stopPlaylist() {
+        playlistTask?.cancel()
+        playlistTask = nil
+    }
+
+    private func playlistChanged(_ entry: LivePlaylistEntry) {
+        switch entry {
+        case .song(let next):
+            songChanged(next)
+        case .airBreak:
+            guard !onAirBreak else { return }
+            onAirBreak = true
+            song = nil
+            matchTask?.cancel()
+            setMatch(nil)
+        }
+        publish()
     }
 
     private func setMatch(_ track: Radio.Track?) {

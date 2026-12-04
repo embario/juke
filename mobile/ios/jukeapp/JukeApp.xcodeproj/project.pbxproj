@@ -29,6 +29,7 @@
 		22444B3FE6FED102104A636A /* NewStationScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = C62ADD8FEB0B5C2C7FC2CAFC /* NewStationScreen.swift */; };
 		27BBC41638BE52E6B6CC56AD /* RadioScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1E86866E5F50638D1FCDE22A /* RadioScreen.swift */; };
 		283E2E8E68AE83D8E8A3F1A3 /* JukeMotion.swift in Sources */ = {isa = PBXBuildFile; fileRef = 59ED2F926D09F8FD2B2F2C41 /* JukeMotion.swift */; };
+		2BFDA13E9663707FC6599D2B /* JukeLockSetting.swift in Sources */ = {isa = PBXBuildFile; fileRef = 011A1BBBF38FECD78965B5E5 /* JukeLockSetting.swift */; };
 		2C2131B38B6BBB81A69DB00A /* LiveRadioPlayer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5380DF6029D99E39A8708458 /* LiveRadioPlayer.swift */; };
 		2C4916F55B5BD149752EFEAB /* ArtistCatalogModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD896CEBD9967BDB870F0073 /* ArtistCatalogModel.swift */; };
 		2E0684CF19E54679456ECCB9 /* MusicMemory.swift in Sources */ = {isa = PBXBuildFile; fileRef = 806E45185EB177301D43ABDF /* MusicMemory.swift */; };
@@ -150,6 +151,7 @@
 
 /* Begin PBXFileReference section */
 		00F9A813D17F4C1D158B1B44 /* VinylSleeve.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VinylSleeve.swift; sourceTree = "<group>"; };
+		011A1BBBF38FECD78965B5E5 /* JukeLockSetting.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JukeLockSetting.swift; sourceTree = "<group>"; };
 		03F1CCCA7A4D4A7FC2BE4CB1 /* MemoryThumbnail.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MemoryThumbnail.swift; sourceTree = "<group>"; };
 		0563065D92F7A800C93127A6 /* SleeveActions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SleeveActions.swift; sourceTree = "<group>"; };
 		092D40DEB3455076B1EF8019 /* ChatView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatView.swift; sourceTree = "<group>"; };
@@ -386,6 +388,7 @@
 			children = (
 				C30FC1985218A5FB8A2A7F68 /* ChatVault.swift */,
 				FBFC0E19FFDC9C06F4EBFF62 /* JukeAuthService.swift */,
+				011A1BBBF38FECD78965B5E5 /* JukeLockSetting.swift */,
 				B87CBD02A97348E4C7BD1EFB /* LiveRadioFixtures.swift */,
 				5380DF6029D99E39A8708458 /* LiveRadioPlayer.swift */,
 				D3D983AC4F95F15B03C8BE20 /* LiveStation.swift */,
@@ -704,6 +707,7 @@
 				E36382F00A364C43A27BE605 /* JukeColor.swift in Sources */,
 				6D415674CB2DDE9EFE322B03 /* JukeCoordinator.swift in Sources */,
 				02C69B68631727CB958F5416 /* JukeIOSApp.swift in Sources */,
+				2BFDA13E9663707FC6599D2B /* JukeLockSetting.swift in Sources */,
 				283E2E8E68AE83D8E8A3F1A3 /* JukeMotion.swift in Sources */,
 				0E5AC56E1EC43F88811BED56 /* JukeServer.swift in Sources */,
 				EA970A8ED034FAE673764AF4 /* JukeTab.swift in Sources */,
@@ -849,7 +853,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 202612040003;
+				CURRENT_PROJECT_VERSION = 202612040004;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = 2WMS6785YD;
 				ENABLE_NS_ASSERTIONS = NO;
@@ -863,7 +867,7 @@
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
-				MARKETING_VERSION = 0.2.0;
+				MARKETING_VERSION = 0.2.1;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -909,7 +913,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 202612040003;
+				CURRENT_PROJECT_VERSION = 202612040004;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				DEVELOPMENT_TEAM = 2WMS6785YD;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
@@ -929,7 +933,7 @@
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
-				MARKETING_VERSION = 0.2.0;
+				MARKETING_VERSION = 0.2.1;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;

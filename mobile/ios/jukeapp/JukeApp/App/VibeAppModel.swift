@@ -123,7 +123,8 @@ final class VibeAppModel {
         if fixtures {
             #if DEBUG
             liveStations = LiveStationStore(defaults: UserDefaults(suiteName: "juke.live.uitests.\(UUID().uuidString)") ?? .standard)
-            live = LiveRadioPlayer(engine: FixtureLiveStreamEngine(), search: LiveRadioFixtures.search, sendReactions: LiveRadioFixtures.sendReactions)
+            live = LiveRadioPlayer(engine: FixtureLiveStreamEngine(), search: LiveRadioFixtures.search, sendReactions: LiveRadioFixtures.sendReactions,
+                                   playlist: LiveRadioFixtures.playlist)
             #else
             liveStations = LiveStationStore()
             live = LiveRadioPlayer(engine: AVLiveStreamEngine(), search: { _ in [] }, sendReactions: { _, reactions in reactions })
@@ -134,7 +135,8 @@ final class VibeAppModel {
                 engine: AVLiveStreamEngine(),
                 controls: SystemLiveControls(),
                 search: { query in try await api.crate(kind: .track, query: query) },
-                sendReactions: { id, reactions in try await api.setReactions(spotifyTrackID: id, stationID: nil, reactions: reactions).reactions }
+                sendReactions: { id, reactions in try await api.setReactions(spotifyTrackID: id, stationID: nil, reactions: reactions).reactions },
+                playlist: { try await LivePlaylistFeed.fetch($0) }
             )
         }
         memoryPlayer = MemoryPlayer(token: { accessToken.get() })
@@ -207,8 +209,8 @@ final class VibeAppModel {
         #endif
         if let restored = try? auth.restore() {
             session = restored
-            // A cold start is a fresh look at private chats and memories: ask first.
-            lock.lockNow()
+            // A cold start is a fresh look at private chats and memories: ask first (unless the lock is switched off).
+            if JukeLockSetting.isOn() { lock.lockNow() }
             beginSession(restored)
             Task { await synchronize(); load() }
         }

@@ -48,6 +48,8 @@ struct RadioScreen: View {
     @Environment(VibeAppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var issuePresentation = RadioIssuePresentation()
+    /// Shared by the Juke and live cards, so the tuner stays open while dialling from one kind of station to the other.
+    @State private var tunerOpen = TunerDrawerStyle.startsOpen
 
     private var isNewStation: Bool {
         if case .newStation = model.coordinator.radioRoute { true } else { false }
@@ -63,12 +65,12 @@ struct RadioScreen: View {
                 NewStationScreen(draft: draft)
                     .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
             } else if model.live.isActive {
-                LiveNowPlayingCard()
+                LiveNowPlayingCard(tunerOpen: $tunerOpen)
                     .transition(reduceMotion ? .opacity : .scale(scale: 0.94).combined(with: .opacity))
             } else if !radio.hasTunedIn {
                 FirstRunCard().transition(.opacity)
             } else {
-                NowPlayingCard()
+                NowPlayingCard(tunerOpen: $tunerOpen)
                     .transition(reduceMotion ? .opacity : .scale(scale: 0.94).combined(with: .opacity))
             }
         }
@@ -145,7 +147,7 @@ private struct NowPlayingCard: View {
     @State private var visibleHeight: CGFloat = 900
     @State private var containerWidth: CGFloat = 390
     @State private var detail: DetailRoute?
-    @State private var tunerOpen = TunerDrawerStyle.startsOpen
+    @Binding var tunerOpen: Bool
     /// The record went into its sleeve: the actions sheet, and the album to open once it has closed.
     @State private var sleeveSheet = false
     @State private var pendingDetail: DetailRoute?

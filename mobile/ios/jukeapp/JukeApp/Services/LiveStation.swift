@@ -6,11 +6,13 @@ import Observation
 struct LiveStation: Codable, Hashable, Identifiable, Sendable {
     let id: String
     var name: String
-    /// MHz, shown on the dial's LIVE lane. Any tenth from 88.0 to 108.0.
+    /// MHz, shown on the dial. Any tenth from 88.0 to 108.0.
     var frequency: Double
     var streamURL: URL
     var city: String?
     var isBuiltIn: Bool
+    /// Where the song on air comes from when the stream's own metadata doesn't name it (KEXP's names the DJ and show).
+    var playlist: LivePlaylist? = nil
 
     var frequencyLabel: String { String(format: "%.1f", frequency) }
 
@@ -22,7 +24,7 @@ struct LiveStation: Codable, Hashable, Identifiable, Sendable {
     static let kexp = LiveStation(
         id: "builtin.kexp", name: "KEXP", frequency: 90.3,
         streamURL: URL(string: "https://kexp.streamguys1.com/kexp160.aac")!,
-        city: "Seattle", isBuiltIn: true
+        city: "Seattle", isBuiltIn: true, playlist: .kexp
     )
     static let builtIn = [wers, kexp]
 
@@ -130,6 +132,14 @@ enum LiveStreamTitle {
 enum LiveSongMatch {
     static func query(for song: LiveSong) -> String { "\(song.title) \(song.artist)" }
 
+    /// The searches to try in turn: a plain one first, then Spotify's field filters on the bare title and first artist,
+    /// which finds songs with common titles ("People") that a plain search ranks below others.
+    static func queries(for song: LiveSong) -> [String] {
+        let quoted = { (text: String) in text.replacingOccurrences(of: "\"", with: " ").trimmingCharacters(in: .whitespaces) }
+        let fielded = "track:\"\(quoted(stripped(song.title)))\" artist:\"\(quoted(primaryArtist(song.artist)))\""
+        return [query(for: song), fielded]
+    }
+
     static func best(_ items: [Radio.CrateItem], for song: LiveSong) -> Radio.Track? {
         guard song.hasArtistAndTitle else { return nil }
         let wantTitle = normalized(stripped(song.title))
@@ -178,5 +188,54 @@ enum LiveSongMatch {
             if let range = value.range(of: separator, options: .caseInsensitive) { value = String(value[..<range.lowerBound]) }
         }
         return value
+    }
+}
+
+/// A station's own "now playing" feed, read in place of the stream's metadata.
+enum LivePlaylist: String, Codable, Hashable, Sendable {
+    /// api.kexp.org: the song, artist and album of every play, and air breaks between them.
+    case kexp
+}
+
+/// What a station's playlist says is on air.
+enum LivePlaylistEntry: Equatable, Sendable {
+    case song(LiveSong)
+    /// The DJ is talking, or a station ID or ad is running.
+    case airBreak
+}
+
+enum LivePlaylistFeed {
+    static let kexpURL = URL(string: "https://api.kexp.org/v2/plays/?format=json&limit=1")!
+
+    static func fetch(_ playlist: LivePlaylist) async throws -> LivePlaylistEntry? {
+        switch playlist {
+        case .kexp:
+            var request = URLRequest(url: kexpURL, timeoutInterval: 10)
+            request.cachePolicy = .reloadIgnoringLocalCacheData
+            let (data, _) = try await URLSession.shared.data(for: request)
+            return kexp(data)
+        }
+    }
+
+    /// The latest play in KEXP's feed: `trackplay` (artist, song) or `airbreak`.
+    static func kexp(_ data: Data) -> LivePlaylistEntry? {
+        struct Page: Decodable { let results: [Play] }
+        struct Play: Decodable {
+            let play_type: String
+            let artist: String?
+            let song: String?
+        }
+        guard let play = (try? JSONDecoder().decode(Page.self, from: data))?.results.first else { return nil }
+        switch play.play_type {
+        case "trackplay":
+            let artist = play.artist?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let title = play.song?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !title.isEmpty else { return .airBreak }
+            return .song(LiveSong(artist: artist, title: title, raw: artist.isEmpty ? title : "\(artist) - \(title)"))
+        case "airbreak":
+            return .airBreak
+        default:
+            return nil
+        }
     }
 }

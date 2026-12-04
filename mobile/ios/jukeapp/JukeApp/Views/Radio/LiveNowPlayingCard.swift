@@ -5,7 +5,7 @@ import SwiftUI
 struct LiveNowPlayingCard: View {
     @Environment(VibeAppModel.self) private var model
     @State private var detail: DetailRoute?
-    @State private var tunerOpen = TunerDrawerStyle.startsOpen
+    @Binding var tunerOpen: Bool
     @ScaledMetric(relativeTo: .body) private var tunerReserve = TunerDrawerStyle.reserve
 
     var body: some View {
@@ -58,6 +58,8 @@ struct LiveNowPlayingCard: View {
     private var subtitle: String {
         let live = model.live
         if let artist = live.song?.artist, !artist.isEmpty { return artist }
+        // KEXP's stream names the show and DJ ("Troy Nelson - The Morning Show").
+        if live.song == nil, let program = live.program { return program }
         if let city = live.station?.city { return "Live from \(city)" }
         return "Live radio"
     }
@@ -65,7 +67,9 @@ struct LiveNowPlayingCard: View {
     /// Only while playing, so a stopped or failed stream says that instead.
     private var matchCaption: String? {
         let live = model.live
-        guard live.state == .playing, let song = live.song else { return nil }
+        guard live.state == .playing else { return nil }
+        if live.onAirBreak { return "Between songs" }
+        guard let song = live.song else { return nil }
         if live.isMatching { return "Looking it up on Spotify…" }
         if live.match == nil, song.hasArtistAndTitle { return "Not on Spotify" }
         return nil

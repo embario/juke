@@ -1,0 +1,12 @@
+Juke 0.2.0 (202612040003) — live radio: WERS and KEXP on the dial
+
+Test:
+• Open the tuner at the bottom of Radio. Above your Juke stations there's a new LIVE lane with WERS 88.9 and KEXP 90.3. Tap one (or drag the dial onto it): your Juke song pauses and the station starts playing live within a few seconds.
+• Lock the phone or switch apps: the station keeps playing. The lock screen and Control Center show the station and the song on air, with play and stop (no skip, it's live).
+• While a live station plays, the card shows the song the DJ is playing. When Juke finds it on Spotify you'll see the artwork, and you can tap the artist or album, react with an emoji, or use ••• → Save this moment / Start radio from this song.
+• Songs Juke can't find on Spotify say "Not on Spotify"; reactions and saving are greyed out for those.
+• The big button is stop/play. Stop, wait a minute, press play: you rejoin the broadcast live, not where you left off.
+• To get back to Juke radio, tap any of your stations on the dial (or ••• → Back to My Station). The stream stops and that station starts on Spotify.
+• Add your own station: Settings → Live radio → Add a live station (or ••• on Radio). Give it a name, a frequency and the station's stream link; it starts playing straight away and sits on the dial. Swipe it away in Settings to remove it.
+• The first-run screen also offers WERS and KEXP, so live radio works before you start your Juke station.
+• Songs heard on WERS and KEXP aren't added to your listening history on their own; only your reactions and saves count.
