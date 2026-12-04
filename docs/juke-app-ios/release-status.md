@@ -6,7 +6,7 @@
 - Reuses the opaque app icon from the previous successful TestFlight upload after Apple rejected the icon with an alpha channel.
 - The preceding archive used the same app code. All 231 unit tests passed on rerun and all 5 radio tuner UI tests passed.
 - Archive: `~/Documents/juke-builds/JukeApp-0.2.0-202612040003.xcarchive`.
-- Upload: pending.
+- Upload: accepted by App Store Connect for internal TestFlight on December 4, 2026. Xcode reported `EXPORT SUCCEEDED` and Apple began processing.
 
 ## 0.2.0 (202612040002) · Live radio for the existing Juke iOS app · December 4, 2026
 
