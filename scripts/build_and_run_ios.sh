@@ -131,7 +131,7 @@ case "${IOS_PROJECT_NAME}" in
     jukeapp)
         XCODEPROJ_NAME="JukeApp.xcodeproj"
         SCHEME_NAME="JukeApp"
-        BUNDLE_ID="com.juke.app"
+        BUNDLE_ID="com.juke.iOS"
         APP_NAME="JukeApp.app"
         ;;
     shotclock)

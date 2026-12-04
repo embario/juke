@@ -43,9 +43,9 @@ projects:
       xcodeproj: mobile/ios/jukeapp/JukeApp.xcodeproj
       scheme: JukeApp
       target_name: JukeApp
-      bundle_id: com.juke.app
-      test_bundle_id: com.juke.app.tests
-      ui_test_bundle_id: com.juke.app.uitests
+      bundle_id: com.juke.iOS
+      test_bundle_id: com.juke.iOS.tests
+      ui_test_bundle_id: com.juke.iOS.uitests
       url_schemes:
         - juke-app
       universal_link_hosts: []

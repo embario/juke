@@ -1,5 +1,19 @@
 # Juke App for iPhone — release status
 
+## 0.2.0 (202612040001) · Live radio, as com.juke.iOS · December 4, 2026
+
+- Same app as 202611300002 (live radio, merged in #267), with the bundle ID changed from `com.juke.app` to
+  `com.juke.iOS`, the bundle ID of Juke's App Store Connect app. Test bundles, the sign-in URL type's name, the
+  identifier registry, `scripts/build_and_run_ios.sh` and docs follow it. Unchanged: the `juke-app://` scheme, the
+  keychain item name and the shared keychain group `com.juke.vibe.shared`.
+- 202611300002 was never uploaded and is superseded.
+- Checks: 231 unit tests pass; UI tests 53/54, including the live-radio dial test (the failing
+  `MemoryNextUITests.testNextStepsToTheNextMemoryChronologically` also fails on master).
+- Archive: `~/Documents/juke-builds/JukeApp-0.2.0-202612040001.xcarchive` (ARCHIVE SUCCEEDED; `com.juke.iOS`,
+  0.2.0, 202612040001, audio background mode, live-radio code and the WERS/KEXP streams inside).
+- Upload: pending.
+- Branch `juke-app/bundle-id-ios`.
+
 ## 0.2.0 (202611300002) · Live radio: WERS and KEXP on the dial · November 30, 2026
 
 - Live internet radio inside Juke: WERS 88.9 and KEXP 90.3 built in, plus stations you add (name, frequency, stream
