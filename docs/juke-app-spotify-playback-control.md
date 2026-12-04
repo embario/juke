@@ -96,7 +96,7 @@ the Spotify client it must perform an app switch to do so", and recommends an "O
 "Resume Playback" button when the connection is gone. What it would add is a switch to Spotify
 and back without the listener doing it by hand.
 
-It would need the owner: registering the iOS app (bundle id `com.juke.iOS` and a redirect URI)
+It would need the owner: registering the iOS app (bundle id `com.juke.ios` and a redirect URI)
 in the Spotify developer dashboard, then adding the SDK and a second authorization step. It is
 out of scope for round 2 and was not started.
 
