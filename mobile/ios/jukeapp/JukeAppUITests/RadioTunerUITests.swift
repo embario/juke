@@ -81,6 +81,7 @@ final class RadioTunerUITests: XCTestCase {
         XCTAssertTrue(waitForLabel(handle, "Tuner, open"))
         let kexp = app.descendants(matching: .any)["dial.live.KEXP"]
         XCTAssertTrue(kexp.waitForExistence(timeout: 5))
+        dial(app, until: kexp, by: -120)
         kexp.tap()
         // The fixture stream "plays" Maria También, matched on Spotify.
         let title = app.staticTexts["live.title"]
@@ -96,9 +97,20 @@ final class RadioTunerUITests: XCTestCase {
         if handleNow.label == "Tuner, closed" { handleNow.tap() }
         let mine = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'My Station,'")).firstMatch
         XCTAssertTrue(mine.waitForExistence(timeout: 5))
+        dial(app, until: mine, by: 120)
         mine.tap()
         XCTAssertTrue(app.descendants(matching: .any)["live.card"].waitForNonExistence(timeout: 5))
         XCTAssertTrue(app.buttons["radio.playPause"].waitForExistence(timeout: 5))
+    }
+
+    /// Drags the dial along `dx` points at a time (slowly, resting before letting go, so it doesn't fling) until
+    /// `card` is on screen. Each drag tunes whatever the dial settles on, as it does for a listener.
+    private func dial(_ app: XCUIApplication, until card: XCUIElement, by dx: CGFloat) {
+        for _ in 0..<5 where !card.isHittable {
+            let start = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: app.frame.midX - dx / 2, dy: card.frame.midY))
+            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: dx, dy: 0)), withVelocity: 200, thenHoldForDuration: 0.4)
+            sleep(2)
+        }
     }
 
     private func waitForLabel(_ element: XCUIElement, _ label: String) -> Bool {

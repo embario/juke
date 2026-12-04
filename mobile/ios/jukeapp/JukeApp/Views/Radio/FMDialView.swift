@@ -2,34 +2,39 @@ import SwiftUI
 
 /// The FM dial: drag the band under the needle; it settles on the nearest
 /// station (or "+ New" past the top of the band). Tap a station to tune it.
-/// Live stations (WERS, KEXP, the listener's own) ride a LIVE lane above the Juke stations; settling on one, or
-/// tapping it, starts its stream straight away.
+/// Juke stations and live stations (WERS, KEXP, the listener's own) share one row of cards in frequency order; a
+/// live card has a red LIVE dot, and settling on one, or tapping it, starts its stream straight away.
 struct FMDialView: View {
     @Environment(VibeAppModel.self) private var model
     @State private var center = 88.1
     @State private var dragDelta: CGFloat = 0
     @State private var dragging = false
     @State private var lastTick = 0
+    /// When the finger last moved, so a drag that rests before letting go doesn't fling.
+    @State private var lastMove = Date.distantPast
     /// A station picked up by press-and-hold, and where it would land.
     @State private var holding: (id: Radio.ID, frequency: Double)?
+    /// The dial settled on "+ New": which kind of station to make.
+    @State private var choosingNew = false
 
     var body: some View {
         let radio = model.radio
-        let livePositions = LiveDial.displayFrequencies(model.liveStations.stations)
+        let layout = LiveDial.layout(juke: FMDial.slots(radio.stations), live: model.liveStations.stations)
         VStack(spacing: 6) {
             GeometryReader { geo in
                 ZStack(alignment: .topLeading) {
                     ticks
                     ForEach(model.liveStations.stations) { station in
                         liveMark(station)
-                            .position(x: FMDial.x(for: livePositions[station.id] ?? station.frequency), y: LiveDial.laneY)
+                            .position(x: FMDial.x(for: layout[.live(station.id)] ?? station.frequency), y: 38)
                     }
                     ForEach(radio.stations) { station in
                         stationMark(station)
-                            .position(x: FMDial.x(for: holding?.id == station.id ? holding!.frequency : station.frequency),
-                                      y: (holding?.id == station.id ? 30 : 38) + LiveDial.laneHeight)
+                            .position(x: FMDial.x(for: (layout[.juke(.station(station.id))] ?? station.frequency)
+                                                    + (holding?.id == station.id ? holding!.frequency - station.frequency : 0)),
+                                      y: holding?.id == station.id ? 30 : 38)
                     }
-                    newMark.position(x: FMDial.x(for: FMDial.newSlot), y: 38 + LiveDial.laneHeight)
+                    newMark.position(x: FMDial.x(for: FMDial.newSlot), y: 38)
                 }
                 .frame(width: FMDial.bandWidth, height: LiveDial.dialHeight, alignment: .topLeading)
                 .offset(x: geo.size.width / 2 + FMDial.bandOffset(center: center, dragDelta: dragDelta))
@@ -37,7 +42,7 @@ struct FMDialView: View {
                 .overlay(alignment: .center) { Capsule().fill(Color.red.opacity(0.85)).frame(width: 2, height: LiveDial.dialHeight) }
                 .contentShape(Rectangle())
                 .gesture(DragGesture(minimumDistance: FMDial.dragThreshold)
-                    .onChanged { value in dragging = true; dragDelta = value.translation.width; tick() }
+                    .onChanged { value in dragging = true; dragDelta = value.translation.width; lastMove = .now; tick() }
                     .onEnded { value in settle(value) })
             }
             .frame(height: LiveDial.dialHeight).clipped()
@@ -49,6 +54,7 @@ struct FMDialView: View {
         .onChange(of: radio.tunedStation?.id) { _, _ in if !dragging { withAnimation(.easeOut(duration: 0.4)) { syncToTuned() } } }
         .onChange(of: model.live.station?.id) { _, _ in if !dragging { withAnimation(.easeOut(duration: 0.4)) { syncToTuned() } } }
         .onChange(of: radio.stations.count) { _, _ in if !dragging { syncToTuned() } }
+        .confirmationDialog("New station", isPresented: $choosingNew, titleVisibility: .visible) { newStationChoices }
         .accessibilityElement(children: .contain)
     }
 
@@ -66,16 +72,18 @@ struct FMDialView: View {
     }
 
     private func syncToTuned() {
+        let layout = LiveDial.layout(juke: FMDial.slots(model.radio.stations), live: model.liveStations.stations)
         if let live = model.live.station {
-            center = LiveDial.displayFrequencies(model.liveStations.stations)[live.id] ?? live.frequency
-        } else if let frequency = model.radio.tunedStation?.frequency {
-            center = frequency
+            center = layout[.live(live.id)] ?? live.frequency
+        } else if let tuned = model.radio.tunedStation {
+            center = layout[.juke(.station(tuned.id))] ?? tuned.frequency
         }
     }
 
     private func settle(_ value: DragGesture.Value) {
         let velocity = Double(value.velocity.width) / 1000
-        let target = FMDial.releaseCenter(tuned: center, dragDelta: value.translation.width, velocity: velocity, sinceLastMove: 0)
+        let target = FMDial.releaseCenter(tuned: center, dragDelta: value.translation.width, velocity: velocity,
+                                             sinceLastMove: Date.now.timeIntervalSince(lastMove))
         let stop = LiveDial.nearest(to: target, juke: FMDial.slots(model.radio.stations), live: model.liveStations.stations)
         let from = center
         center = from - Double(value.translation.width) / Double(FMDial.pointsPerMHz)
@@ -90,21 +98,21 @@ struct FMDialView: View {
             if model.live.station?.id != id || !model.live.isPlaying { Task { await model.tuneLive(station) } }
         case .juke(.station(let id)): Task { await model.tuneJuke(id) }
         case .juke(.newStation):
-            model.coordinator.openNewStation()
+            choosingNew = true
             withAnimation { syncToTuned() }
         }
     }
 
+    /// Tick marks only: cards may sit a little off their frequency when crowded, so the cards carry the numbers.
     private var ticks: some View {
         Canvas { context, size in
-            let top = LiveDial.laneHeight
+            let top: CGFloat = 0
             var frequency = 88.0
             while frequency <= 108.0 {
                 let x = FMDial.x(for: frequency)
                 let major = Int(frequency.rounded()) % 2 == 0 && abs(frequency - frequency.rounded()) < 0.01
-                let path = Path { $0.move(to: CGPoint(x: x, y: top + 64)); $0.addLine(to: CGPoint(x: x, y: top + (major ? 48 : 56))) }
+                let path = Path { $0.move(to: CGPoint(x: x, y: top + 76)); $0.addLine(to: CGPoint(x: x, y: top + (major ? 64 : 69))) }
                 context.stroke(path, with: .color(.secondary.opacity(major ? 0.7 : 0.35)), lineWidth: 1)
-                if major { context.draw(Text("\(Int(frequency))").font(.system(size: 9, design: .monospaced)).foregroundStyle(.secondary), at: CGPoint(x: x, y: top + 72)) }
                 frequency += 0.5
             }
         }
@@ -112,16 +120,23 @@ struct FMDialView: View {
         .allowsHitTesting(false)
     }
 
+    /// A live station's card: the same size as a Juke station's, with a red LIVE dot and tag.
     private func liveMark(_ station: LiveStation) -> some View {
         let tuned = model.live.station?.id == station.id
-        return HStack(spacing: 3) {
-            Circle().fill(Color.red.opacity(tuned && model.live.isPlaying ? 1 : 0.55)).frame(width: 6, height: 6)
-            Text(station.name).font(.caption2.weight(.bold)).lineLimit(1).minimumScaleFactor(0.6)
-            Text(station.frequencyLabel).font(.system(size: 9, design: .monospaced)).foregroundStyle(.secondary).fixedSize()
+        return VStack(spacing: 2) {
+            HStack(spacing: 4) {
+                Circle().fill(Color.red.opacity(tuned && model.live.isPlaying ? 1 : 0.7)).frame(width: 6, height: 6)
+                Text(station.name).font(.caption.weight(.semibold)).lineLimit(1)
+            }
+            HStack(spacing: 4) {
+                Text(station.frequencyLabel).font(.system(size: 10, design: .monospaced)).foregroundStyle(.secondary)
+                Text("LIVE").font(.system(size: 8, weight: .heavy)).tracking(0.6).foregroundStyle(.red)
+            }
         }
-        .padding(.horizontal, 5).frame(width: LiveDial.chipWidth, height: 24)
-        .background(tuned ? Color.red.opacity(0.22) : Color.secondary.opacity(0.15), in: Capsule())
-        .contentShape(Capsule())
+        .padding(.horizontal, 8).padding(.vertical, 5).frame(width: FMDial.itemWidth - 12)
+        .background(tuned ? Color.red.opacity(0.2) : Color.secondary.opacity(0.15), in: RoundedRectangle(cornerRadius: 9))
+        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Color.red.opacity(tuned ? 0.45 : 0.2), lineWidth: 1))
+        .contentShape(Rectangle())
         .onTapGesture { Task { await model.tuneLive(station) } }
         .accessibilityElement(children: .ignore)
         .accessibilityAction { Task { await model.tuneLive(station) } }
@@ -167,33 +182,66 @@ struct FMDialView: View {
     }
 
     private var newMark: some View {
-        Button { model.coordinator.openNewStation() } label: {
+        Menu { newStationChoices } label: {
             Label("New", systemImage: "plus").font(.caption.weight(.semibold)).padding(8)
                 .background(Color.secondary.opacity(0.15), in: RoundedRectangle(cornerRadius: 9))
-        }.buttonStyle(.plain)
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("dial.new")
+    }
+
+    @ViewBuilder private var newStationChoices: some View {
+        Button("Juke station", systemImage: "sparkles") { model.coordinator.openNewStation() }
+        Button("Live station", systemImage: "antenna.radiowaves.left.and.right") { model.addingLiveStation = true }
     }
 }
 
-/// The dial's LIVE lane: where live stations sit, and which stop (live or Juke) a drag settles on.
+/// Where cards sit on the dial's one row, and which stop (live or Juke) a drag settles on. Every card, Juke or live,
+/// keeps its place in frequency order and its real frequency label. Where cards are crowded (WERS 88.9 next to a
+/// station on 88.7), the crowd spreads out evenly around the frequencies it wants, just far enough apart for cards
+/// not to overlap; elsewhere a card sits on its own frequency.
 enum LiveDial {
-    /// Room above the Juke stations for the LIVE lane.
-    static let laneHeight: CGFloat = 30
-    static let laneY: CGFloat = 16
-    static let dialHeight: CGFloat = 80 + laneHeight
-    /// Narrow enough that WERS 88.9 and KEXP 90.3 sit on their own frequencies.
-    static let chipWidth: CGFloat = 72
-    /// Closest two live chips may be drawn, in MHz (a chip's width plus a small gap).
-    static let spacing: Double = Double(chipWidth + 2) / Double(FMDial.pointsPerMHz)
+    static let dialHeight: CGFloat = 80
+    /// Closest two cards' centres may sit, in MHz: a card's width.
+    static let spacing: Double = FMDial.minimumSpacing
 
-    /// Where each live chip is drawn, by station id: its own frequency, nudged up the band where chips would overlap.
-    static func displayFrequencies(_ stations: [LiveStation]) -> [String: Double] {
-        var result: [String: Double] = [:]
-        var previous: Double?
-        for station in stations.sorted(by: { ($0.frequency, $0.id) < ($1.frequency, $1.id) }) {
-            var value = station.frequency
-            if let previous, value - previous < spacing { value = previous + spacing }
-            result[station.id] = value
-            previous = value
+    /// Where each card is drawn, in MHz along the band. "+ New" stays put past the top, and nothing goes below 88.1.
+    static func layout(juke: [FMDial.Slot], live: [LiveStation]) -> [Target: Double] {
+        let cards = juke.compactMap { slot -> (Target, Double, Int)? in
+            if case .station = slot.mark { return (.juke(slot.mark), slot.frequency, 0) } else { return nil }
+        } + live.map { (Target.live($0.id), $0.frequency, 1) }
+        let sorted = cards.sorted { a, b in
+            if a.1 != b.1 { return a.1 < b.1 }
+            if a.2 != b.2 { return a.2 < b.2 }
+            return "\(a.0)" < "\(b.0)"
+        }
+        // Pinned ends: a stop one card below 88.1 and "+ New". Too many cards to fit squeeze closer together.
+        let low = FMDial.lowest, high = FMDial.newSlot
+        let gap = sorted.isEmpty ? spacing : min(spacing, (high - low) / Double(sorted.count))
+        let wanted = [low - gap] + sorted.map(\.1) + [high]
+        let weights = [1e6] + sorted.map { _ in 1.0 } + [1e6]
+        let placed = ordered(wanted, weights: weights, gap: gap)
+        var result: [Target: Double] = [.juke(.newStation): high]
+        for (index, card) in sorted.enumerated() { result[card.0] = placed[index + 1] }
+        return result
+    }
+
+    /// The positions closest (least squares, by weight) to `wanted` that keep its order and are at least `gap` apart:
+    /// subtract i·gap, fit a non-decreasing sequence by pooling neighbours that are out of order, add i·gap back.
+    static func ordered(_ wanted: [Double], weights: [Double], gap: Double) -> [Double] {
+        var blocks: [(sum: Double, weight: Double, count: Int)] = []
+        for (index, value) in wanted.enumerated() {
+            blocks.append((sum: (value - Double(index) * gap) * weights[index], weight: weights[index], count: 1))
+            while blocks.count > 1, blocks[blocks.count - 2].sum / blocks[blocks.count - 2].weight > blocks[blocks.count - 1].sum / blocks[blocks.count - 1].weight {
+                let last = blocks.removeLast()
+                blocks[blocks.count - 1].sum += last.sum
+                blocks[blocks.count - 1].weight += last.weight
+                blocks[blocks.count - 1].count += last.count
+            }
+        }
+        var result: [Double] = []
+        for block in blocks {
+            for _ in 0..<block.count { result.append(block.sum / block.weight + Double(result.count) * gap) }
         }
         return result
     }
@@ -208,18 +256,15 @@ enum LiveDial {
         let frequency: Double
     }
 
-    /// The stop nearest `center` among Juke stations, "+ New" and live stations (a tie keeps the lower frequency,
-    /// and a Juke station over a live one at the same spot).
+    /// The stop nearest `center` among Juke stations, "+ New" and live stations, by where their cards sit (a tie keeps
+    /// the lower one).
     static func nearest(to center: Double, juke: [FMDial.Slot], live: [LiveStation]) -> Stop? {
-        let positions = displayFrequencies(live)
-        let stops = juke.map { Stop(target: .juke($0.mark), frequency: $0.frequency) }
-            + live.map { Stop(target: .live($0.id), frequency: positions[$0.id] ?? $0.frequency) }
-        return stops.enumerated().min { lhs, rhs in
-            let a = abs(lhs.element.frequency - center), b = abs(rhs.element.frequency - center)
-            if abs(a - b) > 0.0001 { return a < b }
-            if lhs.element.frequency != rhs.element.frequency { return lhs.element.frequency < rhs.element.frequency }
-            return lhs.offset < rhs.offset
-        }?.element
+        layout(juke: juke, live: live)
+            .map { Stop(target: $0.key, frequency: $0.value) }
+            .min { lhs, rhs in
+                let a = abs(lhs.frequency - center), b = abs(rhs.frequency - center)
+                return abs(a - b) > 0.0001 ? a < b : lhs.frequency < rhs.frequency
+            }
     }
 }
 

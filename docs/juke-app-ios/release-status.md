@@ -1,5 +1,27 @@
 # Juke App for iPhone — release status
 
+## 0.2.1 (202612040004) · One tuner for every station, an optional lock, KEXP songs on Spotify · December 4, 2026
+
+- Tuner: Juke and live stations share one row of same-size cards in frequency order; live cards have a red LIVE dot
+  and tag. The LIVE strip is gone (the tuner is shorter). Crowded cards spread out evenly around their frequencies
+  (least-squares, order kept) and keep their real frequency labels; the tick numbers went, the ticks moved under the
+  cards. "+ New" offers a Juke station or a live station. A drag that rests before letting go no longer flings, and
+  the tuner stays open when the dial moves between a Juke and a live station.
+- Settings → Privacy lock → "Lock with Face ID" (on by default). Off: no lock on launch or return; "Lock after" and
+  "Lock now" hidden. iOS only; the shared lock code (macOS too) is unchanged.
+- KEXP: the song on air now comes from KEXP's playlist feed (api.kexp.org, every 20 s while playing), since its
+  stream metadata names the show. Air breaks read "Between songs". Every station: a missed Spotify match is retried
+  with a `track:"…" artist:"…"` search, and misses aren't remembered.
+- Checks: 242 unit tests pass. UI tests 53/54 on a freshly erased simulator (the failing
+  `MemoryNextUITests.testNextStepsToTheNextMemoryChronologically` also fails on master). A second UI run on the same
+  simulator also fails 3 Library tests, because `RecentLibraryUITests` leaves `juke.library.crateView` off; this
+  predates this build.
+- Archive: `~/Documents/juke-builds/JukeApp-0.2.1-202612040004.xcarchive`.
+- Upload: accepted by App Store Connect for internal TestFlight on December 4, 2026 (API key). Xcode reported
+  `Upload succeeded` and `** EXPORT SUCCEEDED **`; Apple is processing it. Log:
+  `~/Documents/juke-builds/testflight-202612040004.9JVsO2/upload.log`.
+- Branch `juke-app/tuner-lock-match`.
+
 ## 0.2.0 (202612040003) · Live radio for the existing Juke iOS app · December 4, 2026
 
 - Uses the exact TestFlight bundle ID, `com.juke.ios`, and carries forward the previous upload's export-compliance setting.

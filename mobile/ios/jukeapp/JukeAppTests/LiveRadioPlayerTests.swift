@@ -44,21 +44,40 @@ import Testing
         func release() { open = true; waiter?.resume(); waiter = nil }
     }
 
+    /// A station whose stream names the song on air (no playlist feed).
+    private static let wbur = LiveStation(id: "wbur", name: "WBUR", frequency: 90.9, streamURL: URL(string: "https://wbur.example/live")!,
+                                          city: "Boston", isBuiltIn: false)
+
+    /// Hands out playlist entries in turn, then keeps repeating the last.
+    private actor Feed {
+        var entries: [LivePlaylistEntry?]
+        var reads = 0
+        init(_ entries: [LivePlaylistEntry?]) { self.entries = entries }
+        func next() -> LivePlaylistEntry? {
+            reads += 1
+            return entries.count > 1 ? entries.removeFirst() : entries.first ?? nil
+        }
+        func push(_ entry: LivePlaylistEntry?) { entries = [entry] }
+    }
+
     private static let maria = Radio.Track(spotifyId: "sp-maria", uri: "spotify:track:sp-maria", title: "Maria También", artist: "Khruangbin",
                                            artistId: "a1", album: "Con Todo El Mundo", albumId: "al1", artworkUrl: "https://i.scdn.co/x", durationMs: 1000)
 
-    private func make(results: [Radio.CrateItem] = [], failReactions: Bool = false, searches: Searches = Searches(), gate: Gate? = nil)
+    private func make(results: [Radio.CrateItem] = [], failReactions: Bool = false, searches: Searches = Searches(), gate: Gate? = nil,
+                      feed: Feed? = nil, answers: (@Sendable (String) -> [Radio.CrateItem])? = nil)
         -> (LiveRadioPlayer, FakeEngine, FakeControls) {
         let engine = FakeEngine(), controls = FakeControls()
         let player = LiveRadioPlayer(
             engine: engine, controls: controls,
-            search: { query in try await searches.record(query); return results },
+            search: { query in try await searches.record(query); return answers?(query) ?? results },
             sendReactions: { _, reactions in
                 await gate?.wait()
                 if failReactions { throw URLError(.notConnectedToInternet) }
                 return reactions
-            }
+            },
+            playlist: { _ in await feed?.next() }
         )
+        player.playlistInterval = .milliseconds(5)
         return (player, engine, controls)
     }
 
@@ -75,16 +94,21 @@ import Testing
         for _ in 0..<1000 where player.isMatching { await Task.yield() }
     }
 
+    /// Waits (a bounded time) for `condition` to hold.
+    private func eventually(_ condition: @MainActor () -> Bool) async {
+        for _ in 0..<400 where !condition() { try? await Task.sleep(for: .milliseconds(5)) }
+    }
+
     @Test func playStartsTheStreamAndReportsConnectingThenPlaying() {
         let (player, engine, controls) = make()
-        player.play(.kexp)
+        player.play(Self.wbur)
         #expect(player.isActive)
         #expect(player.state == .connecting)
         #expect(player.isPlaying)
-        #expect(engine.played == [LiveStation.kexp.streamURL])
+        #expect(engine.played == [Self.wbur.streamURL])
         engine.send(.playing)
         #expect(player.state == .playing)
-        #expect(controls.shown.last?.0 == "KEXP")
+        #expect(controls.shown.last?.0 == "WBUR")
         #expect(controls.shown.last?.1 == true)
     }
 
@@ -130,7 +154,7 @@ import Testing
 
     @Test func anInterruptionStopsAndResumesOnlyIfTheListenerDidNotStop() {
         let (player, engine, _) = make()
-        player.play(.kexp)
+        player.play(Self.wbur)
         engine.send(.playing)
         engine.send(.interrupted)
         #expect(player.state == .stopped)
@@ -145,7 +169,7 @@ import Testing
 
     @Test func eventsAfterLeavingAreIgnored() {
         let (player, engine, _) = make()
-        player.play(.kexp)
+        player.play(Self.wbur)
         player.leave()
         engine.send(.playing)
         engine.send(.title("Khruangbin - Maria También"))
@@ -156,15 +180,15 @@ import Testing
     @Test func theSongOnAirIsMatchedOnSpotifyOnce() async {
         let searches = Searches()
         let (player, engine, _) = make(results: [item(Self.maria)], searches: searches)
-        player.play(.kexp)
+        player.play(Self.wbur)
         engine.send(.title("Khruangbin - Maria También"))
         #expect(player.song == LiveSong(artist: "Khruangbin", title: "Maria También", raw: "Khruangbin - Maria También"))
-        await settle()
+        await lookupFinishes(player)
         #expect(player.match == Self.maria)
         #expect(!player.isMatching)
         // The same title again (streams repeat it) does not search again.
         engine.send(.title("Khruangbin - Maria También"))
-        await settle()
+        await lookupFinishes(player)
         #expect(await searches.queries == ["Maria También Khruangbin"])
     }
 
@@ -172,7 +196,7 @@ import Testing
         let (player, engine, _) = make(results: [item(Self.maria)])
         player.play(.wers)
         engine.send(.title("Local Band - Basement Demo"))
-        await settle()
+        await lookupFinishes(player)
         #expect(player.song?.title == "Basement Demo")
         #expect(player.match == nil)
         #expect(!player.isMatching)
@@ -180,9 +204,9 @@ import Testing
 
     @Test func changingStationsForgetsTheSong() async {
         let (player, engine, _) = make(results: [item(Self.maria)])
-        player.play(.kexp)
+        player.play(Self.wbur)
         engine.send(.title("Khruangbin - Maria También"))
-        await settle()
+        await lookupFinishes(player)
         player.play(.wers)
         #expect(player.song == nil)
         #expect(player.match == nil)
@@ -201,14 +225,14 @@ import Testing
         let searches = Searches()
         await searches.fail(1)
         let (player, engine, _) = make(results: [item(Self.maria)], searches: searches)
-        player.play(.kexp)
+        player.play(Self.wbur)
         engine.send(.title("Khruangbin - Maria También"))
         await lookupFinishes(player)
         #expect(player.match == nil)
         #expect(!player.isMatching)
         // Back online: tuning away and back looks the song up again instead of remembering "not on Spotify".
         player.play(.wers)
-        player.play(.kexp)
+        player.play(Self.wbur)
         engine.send(.title("Khruangbin - Maria También"))
         await lookupFinishes(player)
         #expect(player.match == Self.maria)
@@ -218,9 +242,9 @@ import Testing
     @Test func signingOutForgetsReactionsIncludingOnesStillBeingSent() async {
         let gate = Gate()
         let (player, engine, _) = make(results: [item(Self.maria)], gate: gate)
-        player.play(.kexp)
+        player.play(Self.wbur)
         engine.send(.title("Khruangbin - Maria También"))
-        await settle()
+        await lookupFinishes(player)
         let pending = Task { await player.toggleReaction("🔥") }
         await settle()
         #expect(player.currentReactions == ["🔥"])
@@ -229,9 +253,9 @@ import Testing
         await pending.value
         #expect(!player.isActive)
         // The next account hears the same song with no reactions carried over.
-        player.play(.kexp)
+        player.play(Self.wbur)
         engine.send(.title("Khruangbin - Maria También"))
-        await settle()
+        await lookupFinishes(player)
         #expect(player.match == Self.maria)
         #expect(player.currentReactions.isEmpty)
         #expect(player.notice == nil)
@@ -239,13 +263,116 @@ import Testing
 
     @Test func reactionsToggleOnTheMatchedSong() async {
         let (player, engine, _) = make(results: [item(Self.maria)])
-        player.play(.kexp)
+        player.play(Self.wbur)
         engine.send(.title("Khruangbin - Maria También"))
-        await settle()
+        await lookupFinishes(player)
         await player.toggleReaction("🔥")
         #expect(player.currentReactions == ["🔥"])
         await player.toggleReaction("🔥")
         #expect(player.currentReactions.isEmpty)
+    }
+
+    @Test func kexpReadsTheSongFromItsPlaylistNotTheStreamTitle() async {
+        let searches = Searches()
+        let feed = Feed([.song(LiveSong(artist: "Khruangbin", title: "Maria También", raw: "Khruangbin - Maria También"))])
+        let (player, engine, _) = make(results: [item(Self.maria)], searches: searches, feed: feed)
+        player.play(.kexp)
+        engine.send(.playing)
+        // KEXP's stream text names the show, not the song.
+        engine.send(.title("\"The Morning Show with Troy Nelson\""))
+        #expect(player.program == "The Morning Show with Troy Nelson")
+        await eventually { player.match != nil }
+        #expect(player.song?.title == "Maria También")
+        #expect(player.match == Self.maria)
+        #expect(await !searches.queries.contains { $0.contains("Troy Nelson") })
+        player.stop()
+    }
+
+    @Test func anAirBreakClearsTheSongUntilTheNextOne() async {
+        let feed = Feed([.song(LiveSong(artist: "Khruangbin", title: "Maria También", raw: "Khruangbin - Maria También"))])
+        let (player, engine, _) = make(results: [item(Self.maria)], feed: feed)
+        player.play(.kexp)
+        engine.send(.playing)
+        await eventually { player.match != nil }
+        await feed.push(.airBreak)
+        await eventually { player.onAirBreak }
+        #expect(player.song == nil)
+        #expect(player.match == nil)
+        await feed.push(.song(LiveSong(artist: "Khruangbin", title: "Maria También", raw: "Khruangbin - Maria También")))
+        await eventually { player.match != nil }
+        #expect(!player.onAirBreak)
+        player.stop()
+    }
+
+    @Test func stoppingStopsReadingThePlaylist() async {
+        let feed = Feed([.airBreak])
+        let (player, engine, _) = make(feed: feed)
+        player.play(.kexp)
+        engine.send(.playing)
+        await eventually { player.onAirBreak }
+        player.stop()
+        try? await Task.sleep(for: .milliseconds(30))
+        let reads = await feed.reads
+        try? await Task.sleep(for: .milliseconds(60))
+        #expect(await feed.reads == reads)
+    }
+
+    @Test func aMissIsSearchedAgainWithArtistAndTitleFields() async {
+        let searches = Searches()
+        let (player, engine, _) = make(searches: searches, answers: { query in
+            query.hasPrefix("track:") ? [Radio.CrateItem(id: "p", kind: .track, spotifyId: "p", title: "People", subtitle: "Tunde Adebimpe",
+                                                          artworkUrl: nil, track: Radio.Track(spotifyId: "p", uri: "spotify:track:p", title: "People",
+                                                          artist: "Tunde Adebimpe", artistId: "t", album: "Thee Black Boltz", albumId: "b",
+                                                          artworkUrl: nil, durationMs: 1000))] : []
+        })
+        player.play(Self.wbur)
+        engine.send(.title("Tunde Adebimpe - People"))
+        await lookupFinishes(player)
+        #expect(player.match?.title == "People")
+        #expect(await searches.queries == ["People Tunde Adebimpe", "track:\"People\" artist:\"Tunde Adebimpe\""])
+    }
+
+    @Test func aSongNotFoundIsLookedUpAgainLater() async {
+        let searches = Searches()
+        let (player, engine, _) = make(searches: searches)
+        player.play(Self.wbur)
+        engine.send(.title("Local Band - Basement Demo"))
+        await lookupFinishes(player)
+        #expect(player.match == nil)
+        player.play(.wers)
+        player.play(Self.wbur)
+        engine.send(.title("Local Band - Basement Demo"))
+        await lookupFinishes(player)
+        #expect(await searches.queries.count == 4)
+    }
+}
+
+@Suite struct LivePlaylistFeedTests {
+    private func entry(_ json: String) -> LivePlaylistEntry? { LivePlaylistFeed.kexp(Data(json.utf8)) }
+
+    @Test func aTrackPlayIsTheSongOnAir() {
+        let parsed = entry(#"{"results":[{"play_type":"trackplay","artist":"Tunde Adebimpe","song":"People","album":"Thee Black Boltz"}]}"#)
+        #expect(parsed == .song(LiveSong(artist: "Tunde Adebimpe", title: "People", raw: "Tunde Adebimpe - People")))
+    }
+
+    @Test func anAirBreakIsNotASong() {
+        #expect(entry(#"{"results":[{"play_type":"airbreak","artist":null,"song":null}]}"#) == .airBreak)
+    }
+
+    @Test func anEmptyOrBrokenFeedSaysNothing() {
+        #expect(entry(#"{"results":[]}"#) == nil)
+        #expect(entry("not json") == nil)
+    }
+}
+
+@Suite struct JukeLockSettingTests {
+    @Test func lockingIsOnUntilTheListenerTurnsItOff() {
+        let defaults = UserDefaults(suiteName: "lock.tests.\(UUID().uuidString)")!
+        #expect(JukeLockSetting.isOn(defaults))
+        defaults.set(false, forKey: JukeLockSetting.key)
+        #expect(!JukeLockSetting.isOn(defaults))
+        defaults.set(true, forKey: JukeLockSetting.key)
+        #expect(JukeLockSetting.isOn(defaults))
     }
 }
 
@@ -352,28 +479,66 @@ import Testing
 }
 
 @Suite struct LiveDialTests {
-    @Test func overlappingLiveChipsAreNudgedApart() {
-        let close = LiveStation(id: "c", name: "WBUR", frequency: 89.1, streamURL: URL(string: "https://x.y")!, city: nil, isBuiltIn: false)
-        let positions = LiveDial.displayFrequencies([LiveStation.kexp, close, LiveStation.wers])
-        #expect(positions["builtin.wers"] == 88.9)
-        let wbur = positions["c"]!, kexp = positions["builtin.kexp"]!
-        #expect(wbur - 88.9 >= LiveDial.spacing - 0.0001)
-        #expect(kexp - wbur >= LiveDial.spacing - 0.0001)
+    private func slot(_ id: String, _ frequency: Double) -> FMDial.Slot { FMDial.Slot(mark: .station(Radio.ID(id)), frequency: frequency) }
+    private func juke(_ id: String) -> LiveDial.Target { .juke(.station(Radio.ID(id))) }
+    private func close(_ a: Double?, _ b: Double) -> Bool { a.map { abs($0 - b) < 0.0001 } ?? false }
+
+    /// Card positions left to right, by target.
+    private func order(_ layout: [LiveDial.Target: Double]) -> [LiveDial.Target] { layout.sorted { $0.value < $1.value }.map(\.key) }
+
+    private func apart(_ layout: [LiveDial.Target: Double]) -> Bool {
+        let sorted = layout.values.sorted()
+        return zip(sorted, sorted.dropFirst()).allSatisfy { $1 - $0 >= LiveDial.spacing - 0.0001 }
     }
 
-    @Test func farApartChipsStayOnTheirFrequencies() {
-        let positions = LiveDial.displayFrequencies([LiveStation.wers, LiveStation.kexp])
-        #expect(positions["builtin.wers"] == 88.9)
-        #expect(positions["builtin.kexp"] == 90.3)
+    @Test func cardsWithRoomSitOnTheirOwnFrequencies() {
+        let layout = LiveDial.layout(juke: [slot("mine", 95.1)], live: [LiveStation.wers])
+        #expect(close(layout[.live("builtin.wers")], 88.9))
+        #expect(close(layout[juke("mine")], 95.1))
+        #expect(close(layout[.juke(.newStation)], FMDial.newSlot))
     }
 
-    @Test func aDragSettlesOnTheNearestStationOfEitherKind() {
-        let juke = [FMDial.Slot(mark: .station("mine"), frequency: 95.1), FMDial.Slot(mark: .newStation, frequency: FMDial.newSlot)]
+    @Test func crowdedCardsKeepFrequencyOrderAndSpreadOutJustEnough() {
+        // The fixture dial: My Station 88.7, WERS 88.9, KEXP 90.3, Sunday Slow 92.3, Night Drive 97.1.
+        let layout = LiveDial.layout(juke: [slot("mine", 88.7), slot("sunday", 92.3), slot("night", 97.1)],
+                                     live: [LiveStation.kexp, LiveStation.wers])
+        #expect(order(layout) == [juke("mine"), .live("builtin.wers"), .live("builtin.kexp"), juke("sunday"), juke("night"), .juke(.newStation)])
+        #expect(apart(layout))
+        #expect(layout.values.allSatisfy { $0 >= FMDial.lowest - 0.0001 })
+        // Night Drive has room, so it stays put; the crowd at the bottom of the band starts at 88.1.
+        #expect(close(layout[juke("night")], 97.1))
+        #expect(close(layout[juke("mine")], FMDial.lowest))
+        #expect(close(layout[.live("builtin.wers")], FMDial.lowest + LiveDial.spacing))
+    }
+
+    @Test func aCrowdInTheMiddleCentresOnTheFrequenciesItWants() {
+        let layout = LiveDial.layout(juke: [slot("a", 98.0)], live: [LiveStation(id: "b", name: "B", frequency: 98.2,
+                                     streamURL: URL(string: "https://x.y")!, city: nil, isBuiltIn: false)])
+        #expect(close(layout[juke("a")], 98.1 - LiveDial.spacing / 2))
+        #expect(close(layout[.live("b")], 98.1 + LiveDial.spacing / 2))
+    }
+
+    @Test func tooManyCardsStillFitTheBandInOrder() {
+        let slots = (0..<10).map { slot("s\($0)", 88.1 + Double($0) * 2.2) }
+        let live = (0..<4).map { LiveStation(id: "l\($0)", name: "L\($0)", frequency: 89.1 + Double($0) * 4, streamURL: URL(string: "https://x.y")!,
+                                             city: nil, isBuiltIn: false) }
+        let layout = LiveDial.layout(juke: slots, live: live)
+        #expect(layout.count == 15)
+        #expect(layout.values.allSatisfy { $0 >= FMDial.lowest - 0.0001 && $0 <= FMDial.newSlot + 0.0001 })
+        #expect(close(layout[.juke(.newStation)], FMDial.newSlot))
+        let values = order(layout).map { layout[$0]! }
+        #expect(zip(values, values.dropFirst()).allSatisfy { $0 < $1 })
+    }
+
+    @Test func aDragSettlesOnTheNearestCardOfEitherKind() {
+        let slots = [slot("mine", 95.1), FMDial.Slot(mark: .newStation, frequency: FMDial.newSlot)]
         let live = [LiveStation.wers, LiveStation.kexp]
-        #expect(LiveDial.nearest(to: 90.0, juke: juke, live: live)?.target == .live("builtin.kexp"))
-        #expect(LiveDial.nearest(to: 94.0, juke: juke, live: live)?.target == .juke(.station("mine")))
-        #expect(LiveDial.nearest(to: 88.2, juke: juke, live: live)?.target == .live("builtin.wers"))
-        #expect(LiveDial.nearest(to: 110, juke: juke, live: live)?.target == .juke(.newStation))
+        let layout = LiveDial.layout(juke: slots, live: live)
+        let kexp = layout[.live("builtin.kexp")]!
+        #expect(LiveDial.nearest(to: kexp + 0.3, juke: slots, live: live)?.target == .live("builtin.kexp"))
+        #expect(LiveDial.nearest(to: 94.0, juke: slots, live: live)?.target == juke("mine"))
+        #expect(LiveDial.nearest(to: 88.2, juke: slots, live: live)?.target == .live("builtin.wers"))
+        #expect(LiveDial.nearest(to: 110, juke: slots, live: live)?.target == .juke(.newStation))
     }
 }
 
