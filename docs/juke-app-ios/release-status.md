@@ -1,5 +1,12 @@
 # Juke App for iPhone — release status
 
+## 0.2.0 (202612040002) · Live radio for the existing Juke iOS app · December 4, 2026
+
+- Rebuilt the live-radio release using the existing TestFlight app's exact bundle ID, `com.juke.ios`.
+- Carried forward the export-compliance setting from the previously uploaded Juke iOS build.
+- Archive: `~/Documents/juke-builds/JukeApp-0.2.0-202612040002.xcarchive`.
+- Upload: pending.
+
 ## 0.2.0 (202612040001) · Live radio, as com.juke.iOS · December 4, 2026
 
 - Same app as 202611300002 (live radio, merged in #267), with the bundle ID changed from `com.juke.app` to
@@ -11,7 +18,7 @@
   `MemoryNextUITests.testNextStepsToTheNextMemoryChronologically` also fails on master).
 - Archive: `~/Documents/juke-builds/JukeApp-0.2.0-202612040001.xcarchive` (ARCHIVE SUCCEEDED; `com.juke.iOS`,
   0.2.0, 202612040001, audio background mode, live-radio code and the WERS/KEXP streams inside).
-- Upload: pending.
+- Upload failed. App Store Connect could not find the case-sensitive bundle ID `com.juke.iOS`. Superseded by 202612040002.
 - Branch `juke-app/bundle-id-ios`.
 
 ## 0.2.0 (202611300002) · Live radio: WERS and KEXP on the dial · November 30, 2026

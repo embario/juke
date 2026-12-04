@@ -7,7 +7,7 @@ settings:
   base:
     SWIFT_VERSION: "6.0"
     IPHONEOS_DEPLOYMENT_TARGET: "26.0"
-    CURRENT_PROJECT_VERSION: 202612040001
+    CURRENT_PROJECT_VERSION: 202612040002
     MARKETING_VERSION: 0.2.0
     CODE_SIGN_STYLE: Automatic
     DEVELOPMENT_TEAM: 2WMS6785YD
@@ -23,7 +23,7 @@ targets:
         buildPhase: resources
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.juke.iOS
+        PRODUCT_BUNDLE_IDENTIFIER: com.juke.ios
         PRODUCT_NAME: JukeApp
         GENERATE_INFOPLIST_FILE: NO
         INFOPLIST_FILE: JukeApp/Info.plist
@@ -40,7 +40,7 @@ targets:
       - target: JukeApp
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.juke.iOS.tests
+        PRODUCT_BUNDLE_IDENTIFIER: com.juke.ios.tests
         GENERATE_INFOPLIST_FILE: YES
         TEST_HOST: "$(BUILT_PRODUCTS_DIR)/JukeApp.app/JukeApp"
         BUNDLE_LOADER: "$(TEST_HOST)"
@@ -53,7 +53,7 @@ targets:
       - target: JukeApp
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.juke.iOS.uitests
+        PRODUCT_BUNDLE_IDENTIFIER: com.juke.ios.uitests
         GENERATE_INFOPLIST_FILE: YES
 schemes:
   JukeApp:
