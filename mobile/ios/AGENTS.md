@@ -5,7 +5,7 @@
 ```
 mobile/ios/
 ├── juke/                        # Older Juke app (juke-iOS, com.juke.juke) + tests
-├── jukeapp/                     # Juke app, formerly Juke Vibe (JukeApp, com.juke.app; XcodeGen) + tests
+├── jukeapp/                     # Juke app, formerly Juke Vibe (JukeApp, com.juke.iOS; XcodeGen) + tests
 ├── shotclock/                   # ShotClock app target + tests
 ├── tunetrivia/                  # TuneTrivia app target + tests
 └── Packages/JukeKit/            # Shared Swift package used by all iOS apps
@@ -36,7 +36,7 @@ When introducing shared logic, prefer moving it into `Packages/JukeKit` with neu
 
 - Xcode 15+ recommended (script targets latest simulator OS).
 - Swift Package Manager dependencies are embedded in the project; run `xcodebuild -resolvePackageDependencies` if needed.
-- Bundle IDs follow `com.juke.<project-name>` (for example `com.juke.juke`); the Juke app (`jukeapp`) uses `com.juke.app`.
+- Bundle IDs follow `com.juke.<project-name>` (for example `com.juke.juke`); the Juke app (`jukeapp`) uses `com.juke.iOS` (the bundle ID of its App Store Connect app).
 
 ## Build & Run
 

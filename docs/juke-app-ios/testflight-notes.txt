@@ -1,6 +1,7 @@
-Juke 0.2.0 (202611300002) — live radio: WERS and KEXP on the dial
+Juke 0.2.0 (202612040001) — live radio: WERS and KEXP on the dial
 
 Test:
+• This is the first Juke build on TestFlight. If you had Juke installed another way, this one installs as a separate app: sign in once, and your stations, memories and chat come back from your account.
 • Open the tuner at the bottom of Radio. Above your Juke stations there's a new LIVE lane with WERS 88.9 and KEXP 90.3. Tap one (or drag the dial onto it): your Juke song pauses and the station starts playing live within a few seconds.
 • Lock the phone or switch apps: the station keeps playing. The lock screen and Control Center show the station and the song on air, with play and stop (no skip, it's live).
 • While a live station plays, the card shows the song the DJ is playing. When Juke finds it on Spotify you'll see the artwork, and you can tap the artist or album, react with an emoji, or use ••• → Save this moment / Start radio from this song.

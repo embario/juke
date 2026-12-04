@@ -31,7 +31,7 @@ the `juke-app://auth/callback` URL scheme.
 
 ## Signing capabilities
 
-The `com.juke.app` App ID and provisioning profile require ShazamKit and
+The `com.juke.iOS` App ID and provisioning profile require ShazamKit and
 Keychain Sharing. The shared keychain group is still `com.juke.vibe.shared`:
 it holds the chat encryption key that syncs with the macOS app, so it keeps its
 original name.
@@ -43,8 +43,10 @@ Account-level device linking and key recovery are a future hardening step.
 
 ## Migrating from Juke Vibe
 
-The bundle ID changed from `com.juke.vibe` to `com.juke.app`, so Juke installs
-as a new app. Sign in once more; chat history comes back from the backend.
+The bundle ID changed from `com.juke.vibe` to `com.juke.app`, and in 0.2.0
+(202612040001) to `com.juke.iOS`, the bundle ID of Juke's App Store Connect app.
+Each change installs Juke as a new app. Sign in once more; chat history comes
+back from the backend.
 
 ## iOS boundary
 
