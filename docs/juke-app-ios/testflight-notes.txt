@@ -1,4 +1,4 @@
-Juke 0.2.0 (202612040002) — live radio: WERS and KEXP on the dial
+Juke 0.2.0 (202612040003) — live radio: WERS and KEXP on the dial
 
 Test:
 • Open the tuner at the bottom of Radio. Above your Juke stations there's a new LIVE lane with WERS 88.9 and KEXP 90.3. Tap one (or drag the dial onto it): your Juke song pauses and the station starts playing live within a few seconds.

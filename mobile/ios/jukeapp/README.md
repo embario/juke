@@ -44,7 +44,7 @@ Account-level device linking and key recovery are a future hardening step.
 ## Migrating from Juke Vibe
 
 The bundle ID changed from `com.juke.vibe` to `com.juke.app`, and in 0.2.0
-(202612040002) to `com.juke.ios`, the bundle ID of Juke's App Store Connect app.
+(202612040003) to `com.juke.ios`, the bundle ID of Juke's App Store Connect app.
 Each change installs Juke as a new app. Sign in once more; chat history comes
 back from the backend.
 

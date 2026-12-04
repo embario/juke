@@ -1,11 +1,20 @@
 # Juke App for iPhone — release status
 
+## 0.2.0 (202612040003) · Live radio for the existing Juke iOS app · December 4, 2026
+
+- Uses the exact TestFlight bundle ID, `com.juke.ios`, and carries forward the previous upload's export-compliance setting.
+- Reuses the opaque app icon from the previous successful TestFlight upload after Apple rejected the icon with an alpha channel.
+- The preceding archive used the same app code. All 231 unit tests passed on rerun and all 5 radio tuner UI tests passed.
+- Archive: `~/Documents/juke-builds/JukeApp-0.2.0-202612040003.xcarchive`.
+- Upload: pending.
+
 ## 0.2.0 (202612040002) · Live radio for the existing Juke iOS app · December 4, 2026
 
 - Rebuilt the live-radio release using the existing TestFlight app's exact bundle ID, `com.juke.ios`.
 - Carried forward the export-compliance setting from the previously uploaded Juke iOS build.
+- Checks: 231 unit tests passed on rerun after a timing-sensitive live-radio test failed on the first run. All 5 radio tuner UI tests passed.
 - Archive: `~/Documents/juke-builds/JukeApp-0.2.0-202612040002.xcarchive`.
-- Upload: pending.
+- Upload failed validation because the app icon had an alpha channel. Superseded by 202612040003.
 
 ## 0.2.0 (202612040001) · Live radio, as com.juke.iOS · December 4, 2026
 
